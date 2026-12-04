@@ -1,11 +1,13 @@
 import 'dart:convert' show jsonDecode, jsonEncode, utf8;
 import 'dart:ffi' as ffi;
-import 'dart:io' show File, Platform;
+import 'dart:io' show Platform;
 
+import 'package:PiliPlus/rust_core/pili_core_lib.dart';
+import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:ffi/ffi.dart' show Utf8, StringUtf8Pointer, calloc;
 import 'package:flutter/foundation.dart' show debugPrint, kDebugMode;
-import 'package:path/path.dart' as path;
 
 typedef _StartProxyNative = ffi.Uint16 Function(ffi.Uint32 concurrency);
 typedef _StartProxyDart = int Function(int concurrency);
@@ -70,17 +72,21 @@ class RustProxyStats {
 /// Windows FFI bridge for `pili_core.dll` (Rust multi-CDN Range stream proxy).
 /// Safely degrades to a no-op on unsupported platforms or when the DLL is absent.
 abstract final class RustStreamProxy {
-  static ffi.DynamicLibrary? _lib;
   static _StartProxyDart? _startProxy;
   static _SetConcurrencyDart? _setConcurrency;
   static _RegisterStreamDart? _registerStream;
   static _GetStatsDart? _getStats;
 
-  static bool _loadAttempted = false;
+  static bool _bound = false;
   static int _port = 0;
 
   static const _maxCandidateEntries = 64;
   static final Map<String, List<String>> _candidates = {};
+
+  static const _replaceableHostSuffixes = [
+    '.bilivideo.com',
+    '.bilivideo.cn',
+  ];
 
   static bool get isSupported => Platform.isWindows;
 
@@ -88,19 +94,14 @@ abstract final class RustStreamProxy {
 
   static int get port => _port;
 
-  static bool _ensureLoaded() {
+  static bool _ensureBound() {
     if (!isSupported) return false;
-    if (_lib != null) return true;
-    if (_loadAttempted) return false;
-    _loadAttempted = true;
+    if (_bound) return _startProxy != null;
+    _bound = true;
 
+    final lib = PiliCoreLib.open();
+    if (lib == null) return false;
     try {
-      final exeDir = File(Platform.resolvedExecutable).parent.path;
-      final besideExe = path.join(exeDir, 'pili_core.dll');
-      final lib = File(besideExe).existsSync()
-          ? ffi.DynamicLibrary.open(besideExe)
-          : ffi.DynamicLibrary.open('pili_core.dll');
-
       _startProxy = lib.lookupFunction<_StartProxyNative, _StartProxyDart>(
         'pili_core_start_proxy',
       );
@@ -115,12 +116,12 @@ abstract final class RustStreamProxy {
       _getStats = lib.lookupFunction<_GetStatsNative, _GetStatsDart>(
         'pili_core_get_stats',
       );
-      _lib = lib;
       return true;
     } catch (e) {
       if (kDebugMode) {
-        debugPrint('RustStreamProxy load failed: $e');
+        debugPrint('RustStreamProxy bind failed: $e');
       }
+      _startProxy = null;
       return false;
     }
   }
@@ -128,7 +129,7 @@ abstract final class RustStreamProxy {
   /// Lazily start the background Rust HTTP proxy if enabled.
   static int ensureStarted() {
     if (!isSupported || !Pref.enableRustStreamProxy) return 0;
-    if (!_ensureLoaded()) return 0;
+    if (!_ensureBound()) return 0;
     try {
       final p = _startProxy!(Pref.rustProxyConcurrency);
       if (p > 0) {
@@ -151,6 +152,58 @@ abstract final class RustStreamProxy {
     } catch (_) {}
   }
 
+  /// Saved fastest CDN hosts measured by Rust concurrent CDN probe.
+  static List<String> get fastCdnHosts {
+    try {
+      final raw = GStorage.localCache.get(LocalCacheKey.rustFastCdnHosts);
+      if (raw is List) {
+        return raw.whereType<String>().where((s) => s.isNotEmpty).toList();
+      }
+    } catch (_) {}
+    return const <String>[];
+  }
+
+  static Future<void> saveFastCdnHosts(List<String> hosts) async {
+    try {
+      final trimmed = hosts.take(3).toList(growable: false);
+      if (trimmed.isEmpty) {
+        await GStorage.localCache.delete(LocalCacheKey.rustFastCdnHosts);
+      } else {
+        await GStorage.localCache.put(LocalCacheKey.rustFastCdnHosts, trimmed);
+      }
+    } catch (_) {}
+  }
+
+  /// Synthesize extra candidate URLs using probed fast CDN hosts for safe `/upgcxcode/` streams.
+  static List<String> augmentWithFastHosts(List<String> baseUrls) {
+    final fastHosts = fastCdnHosts;
+    if (fastHosts.isEmpty || baseUrls.isEmpty) return baseUrls;
+
+    Uri? templateUri;
+    for (final u in baseUrls) {
+      final uri = Uri.tryParse(u);
+      if (uri == null) continue;
+      final lowerHost = uri.host.toLowerCase();
+      if (uri.path.contains('/upgcxcode/') &&
+          uri.queryParameters['os'] != 'mcdn' &&
+          !lowerHost.contains('akamaized') &&
+          _replaceableHostSuffixes.any(lowerHost.endsWith)) {
+        templateUri = uri;
+        break;
+      }
+    }
+    if (templateUri == null) return baseUrls;
+
+    final merged = List<String>.from(baseUrls);
+    for (final host in fastHosts) {
+      final candidate = templateUri.replace(host: host).toString();
+      if (!merged.contains(candidate)) {
+        merged.add(candidate);
+      }
+    }
+    return merged;
+  }
+
   /// Record primary + backup candidate CDN URLs for a resolved media URL.
   static void recordCandidates(String selectedUrl, Iterable<String> allUrls) {
     if (!isSupported) return;
@@ -165,11 +218,32 @@ abstract final class RustStreamProxy {
         list.add(u);
       }
     }
+    final augmented = augmentWithFastHosts(list);
     _candidates.remove(selectedUrl);
-    _candidates[selectedUrl] = list;
+    _candidates[selectedUrl] = augmented;
     while (_candidates.length > _maxCandidateEntries) {
       _candidates.remove(_candidates.keys.first);
     }
+  }
+
+  /// Return all known candidate URLs for [url] (also used by Rust downloader).
+  static List<String> candidatesFor(String url, [Iterable<String>? extra]) {
+    final list = <String>[url];
+    final known = _candidates[url];
+    if (known != null) {
+      for (final u in known) {
+        if (!list.contains(u)) list.add(u);
+      }
+    }
+    if (extra != null) {
+      for (final u in extra) {
+        if ((u.startsWith('http://') || u.startsWith('https://')) &&
+            !list.contains(u)) {
+          list.add(u);
+        }
+      }
+    }
+    return augmentWithFastHosts(list);
   }
 
   /// If enabled and running, registers the stream (with backup CDN URLs) in Rust
@@ -189,7 +263,7 @@ abstract final class RustStreamProxy {
     final p = ensureStarted();
     if (p <= 0 || _registerStream == null) return url;
 
-    final candidateUrls = _candidates[url] ?? <String>[url];
+    final candidateUrls = candidatesFor(url);
     final urlsJson = jsonEncode(candidateUrls);
     final headersJson = jsonEncode(<String, String>{
       'User-Agent': userAgent,

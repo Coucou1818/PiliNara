@@ -1,21 +1,34 @@
 diff --git a/lib/utils/storage_key.dart b/lib/utils/storage_key.dart
 --- a/lib/utils/storage_key.dart
 +++ b/lib/utils/storage_key.dart
-@@ -351,7 +351,9 @@
+@@ -351,7 +351,12 @@
        remarkReplaceName = 'remarkReplaceName',
        appFont = 'appFont',
        customAppFont = 'customAppFont',
 -      customAppFontNames = 'customAppFontNames';
 +      customAppFontNames = 'customAppFontNames',
 +      enableRustStreamProxy = 'enableRustStreamProxy',
-+      rustProxyConcurrency = 'rustProxyConcurrency';
++      rustProxyConcurrency = 'rustProxyConcurrency',
++      enableRustDownloader = 'enableRustDownloader',
++      enableRustDanmaku = 'enableRustDanmaku',
++      enableRustLiveDanmaku = 'enableRustLiveDanmaku';
  }
  
  abstract final class LocalCacheKey {
+@@ -372,7 +377,8 @@
+       remarkMids = 'remarkMids',
+       cdnNodeList = 'cdnNodeList',
+       cdnNodeListTime = 'cdnNodeListTime',
+-      cdnNodeRegion = 'cdnNodeRegion';
++      cdnNodeRegion = 'cdnNodeRegion',
++      rustFastCdnHosts = 'rustFastCdnHosts';
+ }
+ 
+ abstract final class VideoBoxKey {
 diff --git a/lib/utils/storage_pref.dart b/lib/utils/storage_pref.dart
 --- a/lib/utils/storage_pref.dart
 +++ b/lib/utils/storage_pref.dart
-@@ -1837,4 +1837,10 @@
+@@ -1837,4 +1837,19 @@
  
    static bool get cachePlayInfo =>
        _setting.get(SettingBoxKey.cachePlayInfo, defaultValue: true);
@@ -25,6 +38,15 @@ diff --git a/lib/utils/storage_pref.dart b/lib/utils/storage_pref.dart
 +
 +  static int get rustProxyConcurrency =>
 +      _setting.get(SettingBoxKey.rustProxyConcurrency, defaultValue: 4);
++
++  static bool get enableRustDownloader =>
++      _setting.get(SettingBoxKey.enableRustDownloader, defaultValue: true);
++
++  static bool get enableRustDanmaku =>
++      _setting.get(SettingBoxKey.enableRustDanmaku, defaultValue: true);
++
++  static bool get enableRustLiveDanmaku =>
++      _setting.get(SettingBoxKey.enableRustLiveDanmaku, defaultValue: true);
  }
 diff --git a/lib/utils/video_utils.dart b/lib/utils/video_utils.dart
 --- a/lib/utils/video_utils.dart
@@ -110,14 +132,14 @@ diff --git a/lib/pages/setting/models/video_settings.dart b/lib/pages/setting/mo
  import 'package:PiliPlus/services/service_locator.dart';
  import 'package:PiliPlus/utils/filtering_text.dart';
  import 'package:PiliPlus/utils/storage.dart';
-@@ -83,6 +84,32 @@
+@@ -83,6 +84,58 @@
      defaultVal: false,
      onChanged: (value) => VideoUtils.disableAudioCDN = value,
    ),
 +  if (Platform.isWindows)
 +    SwitchModel(
 +      title: 'Rust 多 CDN 并发拉流加速',
-+      subtitle: '内置 Rust 本地代理：Range 多分片并发预取 + 备用节点自动故障转移，提升高码率加载与拖动流畅度',
++      subtitle: '内置 Rust 本地代理：Range 多分片并发预取 + 优选/备用节点自动故障转移',
 +      leading: const Icon(Icons.rocket_launch_outlined),
 +      setKey: SettingBoxKey.enableRustStreamProxy,
 +      defaultVal: true,
@@ -129,21 +151,47 @@ diff --git a/lib/pages/setting/models/video_settings.dart b/lib/pages/setting/mo
 +    ),
 +  if (Platform.isWindows)
 +    NormalModel(
-+      title: 'Rust 并发拉流线程数与状态',
++      title: 'Rust 并发线程数与加速状态',
 +      leading: const Icon(Icons.tune_outlined),
 +      getSubtitle: () {
 +        final stats = RustStreamProxy.getStats();
++        final fastCount = RustStreamProxy.fastCdnHosts.length;
 +        final statusText = stats != null
 +            ? stats.formatSummary()
 +            : (Pref.enableRustStreamProxy ? '待机中（播放网络视频时自动启动）' : '已关闭');
-+        return '并发数：${Pref.rustProxyConcurrency} 线程\n$statusText';
++        final fastText = fastCount > 0 ? '｜已缓存 $fastCount 个测速优选节点' : '';
++        return '并发数：${Pref.rustProxyConcurrency} 线程$fastText\n$statusText';
 +      },
 +      onTap: _showRustProxyConcurrencyDialog,
++    ),
++  if (Platform.isWindows)
++    const SwitchModel(
++      title: 'Rust 多线程下载与无损导出 MP4',
++      subtitle: '缓存视频启用多线程分片与多 CDN 容灾，导出时纯 Rust 无损封装为标准 MP4',
++      leading: Icon(Icons.download_for_offline_outlined),
++      setKey: SettingBoxKey.enableRustDownloader,
++      defaultVal: true,
++    ),
++  if (Platform.isWindows)
++    const SwitchModel(
++      title: 'Rust 弹幕防挡蒙版与智能合并加速',
++      subtitle: '使用原生 Rust 加速人像防挡 WebMask 解码、Pakku 弹幕合并与高能密度曲线',
++      leading: Icon(Icons.subtitles_outlined),
++      setKey: SettingBoxKey.enableRustDanmaku,
++      defaultVal: true,
++    ),
++  if (Platform.isWindows)
++    const SwitchModel(
++      title: 'Rust 直播间高并发弹幕引擎',
++      subtitle: '后台 Rust 线程处理 Brotli/Zlib 解压、噪音过滤、合批与断线自动重连',
++      leading: Icon(Icons.live_tv_outlined),
++      setKey: SettingBoxKey.enableRustLiveDanmaku,
++      defaultVal: true,
 +    ),
    if (Platform.isAndroid || Platform.isIOS)
      NormalModel(
        title: '半屏默认画质',
-@@ -534,6 +561,30 @@
+@@ -534,6 +587,30 @@
    }
  }
  
@@ -154,7 +202,7 @@ diff --git a/lib/pages/setting/models/video_settings.dart b/lib/pages/setting/mo
 +  final res = await showDialog<int>(
 +    context: context,
 +    builder: (context) => SelectDialog<int>(
-+      title: 'Rust 拉流并发线程数',
++      title: 'Rust 拉流与下载并发线程数',
 +      value: Pref.rustProxyConcurrency,
 +      values: const [
 +        (2, '2 线程（低带宽/省资源）'),
@@ -174,3 +222,758 @@ diff --git a/lib/pages/setting/models/video_settings.dart b/lib/pages/setting/mo
  Future<void> _showHwDecDialog(
    BuildContext context,
    VoidCallback setState,
+diff --git a/lib/http/download.dart b/lib/http/download.dart
+--- a/lib/http/download.dart
++++ b/lib/http/download.dart
+@@ -70,6 +70,7 @@
+         final Type2File videoFile = Type2File(
+           id: videoDash.id,
+           baseUrl: videoUrl,
++          backupUrl: videoDash.playUrls.where((u) => u != videoUrl).toList(),
+           bandwidth: videoDash.bandWidth!,
+           codecid: videoDash.codecid!,
+           size: 0,
+@@ -97,6 +98,7 @@
+             Type2File(
+               id: audioDash.id,
+               baseUrl: audioUrl,
++              backupUrl: audioDash.playUrls.where((u) => u != audioUrl).toList(),
+               bandwidth: audioDash.bandWidth!,
+               codecid: audioDash.codecid!,
+               size: 0,
+@@ -124,7 +126,7 @@
+         final first = response.durl!.first;
+         final List<Type1Segment> segmentList = [
+           Type1Segment(
+-            backupUrls: [],
++            backupUrls: first.playUrls.toList(),
+             bytes: first.size!,
+             duration: first.length!,
+             md5: '',
+diff --git a/lib/services/download/download_manager.dart b/lib/services/download/download_manager.dart
+--- a/lib/services/download/download_manager.dart
++++ b/lib/services/download/download_manager.dart
+@@ -1,7 +1,11 @@
+ import 'dart:async';
+ import 'dart:io';
+ 
++import 'package:PiliPlus/http/download.dart';
+ import 'package:PiliPlus/http/init.dart';
++import 'package:PiliPlus/rust_core/downloader.dart';
++import 'package:PiliPlus/rust_core/stream_proxy.dart';
++import 'package:PiliPlus/utils/storage_pref.dart';
+ import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
+ import 'package:PiliPlus/utils/extension/file_ext.dart';
+ import 'package:PiliPlus/utils/extension/string_ext.dart';
+@@ -9,6 +13,8 @@
+ 
+ class DownloadManager {
+   final String url;
++  final List<String> backupUrls;
++  final Map<String, String> headers;
+   final String path;
+   final void Function(int, int)? onReceiveProgress;
+   final void Function([Object? error]) onDone;
+@@ -17,10 +23,13 @@
+ 
+   DownloadStatus get status => _status;
+   final _cancelToken = CancelToken();
++  int? _rustTaskId;
+   late Future<void> task;
+ 
+   DownloadManager({
+     required this.url,
++    this.backupUrls = const [],
++    this.headers = const {},
+     required this.path,
+     required this.onReceiveProgress,
+     required this.onDone,
+@@ -29,6 +38,12 @@
+   }
+ 
+   Future<void> _start() async {
++    if (RustDownloader.isSupported &&
++        Pref.enableRustDownloader &&
++        RustDownloader.isAvailable) {
++      final handled = await _startRust();
++      if (handled) return;
++    }
+     int received;
+ 
+     final file = File(path);
+@@ -100,9 +115,79 @@
+     }
+   }
+ 
++  Future<bool> _startRust() async {
++    final candidates = RustStreamProxy.candidatesFor(
++      url.http2https,
++      backupUrls.map((u) => u.http2https),
++    );
++    final reqHeaders = <String, String>{
++      'Referer': DownloadHttp.referer,
++      'User-Agent': DownloadHttp.userAgent,
++      ...headers,
++    };
++    final taskId = RustDownloader.startTask(
++      urls: candidates,
++      headers: reqHeaders,
++      destPath: path,
++      concurrency: Pref.rustProxyConcurrency,
++    );
++    if (taskId <= 0) return false;
++    _rustTaskId = taskId;
++
++    bool announcedTotal = false;
++    int lastReportedSec = -1;
++    try {
++      while (true) {
++        await Future<void>.delayed(const Duration(milliseconds: 250));
++        final snap = RustDownloader.pollTask(taskId);
++        if (snap == null) {
++          _status = DownloadStatus.failDownload;
++          onDone('Rust download task lost');
++          return true;
++        }
++        if (!announcedTotal && snap.total > 0) {
++          announcedTotal = true;
++          onReceiveProgress?.call(0, snap.total);
++        }
++        if (snap.state == 'running') {
++          final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
++          if (nowSec != lastReportedSec && snap.total > 0) {
++            lastReportedSec = nowSec;
++            onReceiveProgress?.call(snap.downloaded, snap.total);
++          }
++          continue;
++        }
++        if (snap.state == 'completed') {
++          if (snap.total > 0) {
++            onReceiveProgress?.call(snap.total, snap.total);
++          }
++          _status = DownloadStatus.completed;
++          onDone();
++          return true;
++        }
++        if (snap.state == 'paused') {
++          if (_status == DownloadStatus.downloading) {
++            _status = DownloadStatus.pause;
++          }
++          onDone('paused');
++          return true;
++        }
++        _status = DownloadStatus.failDownload;
++        onDone(snap.error ?? 'Rust download failed');
++        return true;
++      }
++    } finally {
++      RustDownloader.removeTask(taskId);
++      _rustTaskId = null;
++    }
++  }
++
+   Future<void> cancel({required bool isDelete}) {
+     if (!isDelete && _status == DownloadStatus.downloading) {
+       _status = DownloadStatus.pause;
++    }
++    if (_rustTaskId case final id?) {
++      RustDownloader.cancelTask(id, deleteFile: isDelete);
+     }
+     if (!_cancelToken.isCancelled) {
+       _cancelToken.cancel();
+diff --git a/lib/services/download/download_service.dart b/lib/services/download/download_service.dart
+--- a/lib/services/download/download_service.dart
++++ b/lib/services/download/download_service.dart
+@@ -1,6 +1,6 @@
+ import 'dart:async';
+ import 'dart:convert' show jsonDecode, jsonEncode;
+-import 'dart:io' show Directory, File;
++import 'dart:io' show Directory, File, Platform;
+ 
+ import 'package:PiliPlus/grpc/dm.dart';
+ import 'package:PiliPlus/http/download.dart';
+@@ -19,6 +19,7 @@
+ import 'package:PiliPlus/models_new/video/video_detail/episode.dart' as ugc;
+ import 'package:PiliPlus/models_new/video/video_detail/page.dart';
+ import 'package:PiliPlus/models_new/video/video_play_info/subtitle.dart';
++import 'package:PiliPlus/rust_core/downloader.dart';
+ import 'package:PiliPlus/services/download/download_manager.dart';
+ import 'package:PiliPlus/utils/accounts.dart';
+ import 'package:PiliPlus/utils/cache_manager.dart';
+@@ -728,6 +729,8 @@
+           final first = mediaFileInfo.segmentList.first;
+           _downloadManager = DownloadManager(
+             url: first.url,
++            backupUrls: first.backupUrls,
++            headers: mediaFileInfo.httpHeader,
+             path: path.join(videoDir.path, PathUtils.videoNameType1),
+             onReceiveProgress: _onReceive,
+             onDone: _onDone,
+@@ -736,6 +739,8 @@
+         case Type2 mediaFileInfo:
+           _downloadManager = DownloadManager(
+             url: mediaFileInfo.video.first.baseUrl,
++            backupUrls: mediaFileInfo.video.first.backupUrl ?? const [],
++            headers: mediaFileInfo.httpHeader,
+             path: path.join(videoDir.path, PathUtils.videoNameType2),
+             onReceiveProgress: _onReceive,
+             onDone: _onDone,
+@@ -744,6 +749,8 @@
+           if (audio != null && audio.isNotEmpty) {
+             _audioDownloadManager = DownloadManager(
+               url: audio.first.baseUrl,
++              backupUrls: audio.first.backupUrl ?? const [],
++              headers: mediaFileInfo.httpHeader,
+               path: path.join(videoDir.path, PathUtils.audioNameType2),
+               onReceiveProgress: null,
+               onDone: _onAudioDone,
+@@ -922,8 +929,13 @@
+     }
+   }
+ 
+-  static String get _exportBasePath =>
+-      path.join('/storage/emulated/0/Download', 'PiliNara');
++  static String get _exportBasePath {
++    if (Platform.isWindows) {
++      final home = Platform.environment['USERPROFILE'] ?? appSupportDirPath;
++      return path.join(home, 'Downloads', 'PiliNara');
++    }
++    return path.join('/storage/emulated/0/Download', 'PiliNara');
++  }
+ 
+   static Future<String> exportEntry(
+     BiliDownloadEntryInfo entry,
+@@ -931,6 +943,32 @@
+   ) async {
+     final srcDir = Directory(entry.entryDirPath);
+     if (!srcDir.existsSync()) throw '缓存目录不存在';
++
++    if (Platform.isWindows && Pref.enableRustDownloader) {
++      final mediaDir = Directory(path.join(entry.entryDirPath, entry.typeTag));
++      final videoM4s = File(path.join(mediaDir.path, PathUtils.videoNameType2));
++      final audioM4s = File(path.join(mediaDir.path, PathUtils.audioNameType2));
++      final type1Mp4 = File(path.join(mediaDir.path, PathUtils.videoNameType1));
++      if (videoM4s.existsSync() || type1Mp4.existsSync()) {
++        final baseDir = Directory(_exportBasePath);
++        if (!baseDir.existsSync()) await baseDir.create(recursive: true);
++        final fileName = '${_sanitizeDirName(entry.showTitle, entry.cid)}.mp4';
++        final outPath = path.join(_exportBasePath, fileName);
++        onProgress?.call(0.15);
++        final res = await RustDownloader.muxToMp4(
++          videoPath: videoM4s.existsSync() ? videoM4s.path : type1Mp4.path,
++          audioPath: videoM4s.existsSync() && audioM4s.existsSync()
++              ? audioM4s.path
++              : null,
++          outputPath: outPath,
++        );
++        if (!res.ok) {
++          throw res.error ?? 'MP4 无损封装失败';
++        }
++        onProgress?.call(1.0);
++        return outPath;
++      }
++    }
+ 
+     final baseDir = Directory(_exportBasePath);
+     if (!baseDir.existsSync()) await baseDir.create(recursive: true);
+diff --git a/lib/pages/download/utils/cache_export.dart b/lib/pages/download/utils/cache_export.dart
+--- a/lib/pages/download/utils/cache_export.dart
++++ b/lib/pages/download/utils/cache_export.dart
+@@ -1,6 +1,7 @@
+ import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
+ import 'package:PiliPlus/services/download/download_service.dart';
+ import 'package:PiliPlus/utils/image_utils.dart';
++import 'package:PiliPlus/utils/platform_utils.dart';
+ import 'package:material_ui/material_ui.dart';
+ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+ 
+@@ -8,7 +9,7 @@
+ 
+ /// 导出单个条目，带进度弹窗。
+ Future<void> exportDownloadEntry(BiliDownloadEntryInfo entry) async {
+-  if (!await ImageUtils.checkPermissionDependOnSdkInt()) {
++  if (PlatformUtils.isMobile && !await ImageUtils.checkPermissionDependOnSdkInt()) {
+     return;
+   }
+   _showExportDialog(entry);
+@@ -28,7 +29,7 @@
+ Future<void> exportDownloadEntries(
+   Iterable<BiliDownloadEntryInfo> entries,
+ ) async {
+-  if (!await ImageUtils.checkPermissionDependOnSdkInt()) {
++  if (PlatformUtils.isMobile && !await ImageUtils.checkPermissionDependOnSdkInt()) {
+     return;
+   }
+   final items = entries.toList(growable: false);
+diff --git a/lib/pages/download/detail/view.dart b/lib/pages/download/detail/view.dart
+--- a/lib/pages/download/detail/view.dart
++++ b/lib/pages/download/detail/view.dart
+@@ -162,13 +162,13 @@
+                 onPressed: checkedCount == 0 ? null : _addSelectedToFolder,
+                 child: const Text('添加到'),
+               ),
+-              if (Platform.isAndroid)
++              if (Platform.isAndroid || Platform.isWindows)
+                 TextButton(
+                   style: TextButton.styleFrom(
+                     visualDensity: VisualDensity.compact,
+                   ),
+                   onPressed: checkedCount == 0 ? null : _exportSelected,
+-                  child: const Text('导出'),
++                  child: Text(Platform.isWindows ? '导出 MP4' : '导出'),
+                 ),
+             ],
+             child: AppBar(
+diff --git a/lib/pages/download/detail/widgets/item.dart b/lib/pages/download/detail/widgets/item.dart
+--- a/lib/pages/download/detail/widgets/item.dart
++++ b/lib/pages/download/detail/widgets/item.dart
+@@ -528,10 +528,13 @@
+                     ),
+                     onTap: () => Get.toNamed('/member?mid=$mid'),
+                   ),
+-                if (canDel && Platform.isAndroid)
+-                  CustomPopupMenuItem<void>(
+-                    height: 38,
+-                    child: const Text('导出', style: TextStyle(fontSize: 13)),
++                if (canDel && (Platform.isAndroid || Platform.isWindows))
++                  CustomPopupMenuItem<void>(
++                    height: 38,
++                    child: Text(
++                      Platform.isWindows ? '导出 MP4' : '导出',
++                      style: const TextStyle(fontSize: 13),
++                    ),
+                     onTap: () => exportDownloadEntry(entry),
+                   ),
+                 ...?extraMoreItemsBuilder?.call(menuContext),
+diff --git a/lib/pages/download/utils/card_menu.dart b/lib/pages/download/utils/card_menu.dart
+--- a/lib/pages/download/utils/card_menu.dart
++++ b/lib/pages/download/utils/card_menu.dart
+@@ -79,10 +79,13 @@
+     return const <PopupMenuEntry<void>>[];
+   }
+   return [
+-    if (Platform.isAndroid)
++    if (Platform.isAndroid || Platform.isWindows)
+       CustomPopupMenuItem<void>(
+         height: 38,
+-        child: const Text('导出', style: TextStyle(fontSize: 13)),
++        child: Text(
++          Platform.isWindows ? '导出 MP4' : '导出',
++          style: const TextStyle(fontSize: 13),
++        ),
+         onTap: () => exportDownloadEntries(list),
+       ),
+     ...buildAddToFolderMenuItems(context: context, items: [item]),
+diff --git a/lib/pages/danmaku/mask/controller.dart b/lib/pages/danmaku/mask/controller.dart
+--- a/lib/pages/danmaku/mask/controller.dart
++++ b/lib/pages/danmaku/mask/controller.dart
+@@ -4,6 +4,7 @@
+ import 'package:PiliPlus/http/init.dart';
+ import 'package:PiliPlus/models_new/video/video_play_info/dm_mask.dart';
+ import 'package:PiliPlus/pages/danmaku/mask/parser.dart';
++import 'package:PiliPlus/rust_core/danmaku_engine.dart';
+ import 'package:PiliPlus/utils/accounts/account.dart';
+ import 'package:PiliPlus/utils/storage.dart';
+ import 'package:PiliPlus/utils/storage_key.dart';
+@@ -250,7 +251,10 @@
+       if (range.totalLength != index.totalLength) {
+         throw const FormatException('Inconsistent webmask total length');
+       }
+-      final segment = await compute(parseWebMaskSegment, range.bytes);
++      final segment = (RustDanmakuEngine.isSupported && Pref.enableRustDanmaku
++              ? await RustDanmakuEngine.parseWebMaskSegmentAsync(range.bytes)
++              : null) ??
++          await compute(parseWebMaskSegment, range.bytes);
+       if (!_isCurrent(generation) || token.isCancelled) return;
+       _segments[segmentIndex] = segment;
+       _trimCache(segmentIndex);
+diff --git a/lib/utils/danmaku_merge/worker_client.dart b/lib/utils/danmaku_merge/worker_client.dart
+--- a/lib/utils/danmaku_merge/worker_client.dart
++++ b/lib/utils/danmaku_merge/worker_client.dart
+@@ -5,7 +5,9 @@
+ import 'dart:isolate';
+ 
+ import 'package:PiliPlus/grpc/bilibili/community/service/dm/v1.pb.dart';
++import 'package:PiliPlus/rust_core/danmaku_engine.dart';
+ import 'package:PiliPlus/utils/danmaku_merge/models.dart';
++import 'package:PiliPlus/utils/storage_pref.dart';
+ import 'package:PiliPlus/utils/danmaku_merge/pinyin_encoder.dart';
+ import 'package:PiliPlus/utils/danmaku_merge/worker_entry.dart';
+ import 'package:PiliPlus/utils/danmaku_merge/worker_models.dart';
+@@ -33,6 +35,19 @@
+     required List<DanmakuElem> currentSegment,
+     required List<DanmakuElem> nextSegmentPrefix,
+   }) async {
++    if (RustDanmakuEngine.isSupported &&
++        Pref.enableRustDanmaku &&
++        RustDanmakuEngine.isAvailable) {
++      final rustMerged = await RustDanmakuEngine.mergeSegmentAsync(
++        config: config,
++        currentSegment: currentSegment,
++        nextSegmentPrefix: nextSegmentPrefix,
++        dictionaryLoader: dictionaryLoader,
++      );
++      if (rustMerged != null) {
++        return rustMerged;
++      }
++    }
+     await _ensureStarted();
+     final sendPort = _sendPort;
+     if (sendPort == null) {
+@@ -66,6 +81,12 @@
+   /// danmaku request) so the first merge doesn't pay the startup cost.
+   Future<void> warmUp() async {
+     try {
++      if (RustDanmakuEngine.isSupported &&
++          Pref.enableRustDanmaku &&
++          RustDanmakuEngine.isAvailable) {
++        await RustDanmakuEngine.ensurePinyinLoaded(dictionaryLoader);
++        return;
++      }
+       await _ensureStarted();
+     } catch (_) {
+       // Startup failures surface through the first real merge call, which
+diff --git a/lib/utils/danmaku_density_trend.dart b/lib/utils/danmaku_density_trend.dart
+--- a/lib/utils/danmaku_density_trend.dart
++++ b/lib/utils/danmaku_density_trend.dart
+@@ -3,6 +3,8 @@
+ import 'package:PiliPlus/grpc/bilibili/community/service/dm/v1.pb.dart';
+ import 'package:PiliPlus/grpc/dm.dart';
+ import 'package:PiliPlus/http/loading_state.dart';
++import 'package:PiliPlus/rust_core/danmaku_engine.dart';
++import 'package:PiliPlus/utils/storage_pref.dart';
+ import 'package:characters/characters.dart';
+ import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
+ 
+@@ -97,6 +99,14 @@
+     final validElems = allElems.where(_isDensityElem).toList();
+     if (validElems.isEmpty) return null;
+ 
++    if (RustDanmakuEngine.isSupported && Pref.enableRustDanmaku) {
++      final rustCurve = RustDanmakuEngine.computeDensityTrend(
++        validElems,
++        durationMs,
++      );
++      if (rustCurve != null) return rustCurve;
++    }
++
+     final densityWindowMs = _calculateDynamicWindow(
+       validElems.length,
+       durationMs,
+diff --git a/lib/pages/setting/widgets/cdn_select_dialog.dart b/lib/pages/setting/widgets/cdn_select_dialog.dart
+--- a/lib/pages/setting/widgets/cdn_select_dialog.dart
++++ b/lib/pages/setting/widgets/cdn_select_dialog.dart
+@@ -1,4 +1,7 @@
++import 'dart:async' show Timer;
++
+ import 'package:PiliPlus/http/browser_ua.dart';
++import 'package:PiliPlus/rust_core/cdn_probe.dart';
+ import 'package:PiliPlus/http/constants.dart';
+ import 'package:PiliPlus/http/video.dart';
+ import 'package:PiliPlus/models/common/video/cdn_type.dart';
+@@ -291,6 +294,8 @@
+   late final bool _cdnSpeedTest = Pref.cdnSpeedTest;
+   CdnSpeedTester? _tester;
+   late final List<ValueNotifier<String?>> _speedResults;
++  int? _rustProbeJobId;
++  Timer? _rustProbeTimer;
+ 
+   @override
+   void initState() {
+@@ -307,6 +312,11 @@
+ 
+   @override
+   void dispose() {
++    _rustProbeTimer?.cancel();
++    if (_rustProbeJobId case final jobId?) {
++      RustCdnProbe.remove(jobId);
++      _rustProbeJobId = null;
++    }
+     _tester?.dispose();
+     if (_cdnSpeedTest) {
+       for (final notifier in _speedResults) {
+@@ -320,6 +330,61 @@
+     final tester = _tester!;
+     try {
+       final sample = await tester.getSample();
++      if (!mounted) return;
++      if (RustCdnProbe.isAvailable) {
++        final targets = [
++          for (final service in CDNService.values)
++            (
++              id: service.name,
++              url: VideoUtils.getCdnUrl(
++                sample.playUrls,
++                defaultCDNService: service,
++                applyCustomCDN: false,
++              ),
++            ),
++        ];
++        final jobId = RustCdnProbe.start(
++          targets: targets,
++          headers: {
++            'User-Agent': BrowserUa.pc,
++            'Referer': HttpString.baseUrl,
++          },
++          concurrency: 6,
++          maxBytes: 1536 * 1024,
++          timeoutMs: 4500,
++        );
++        if (jobId > 0) {
++          _rustProbeJobId = jobId;
++          _rustProbeTimer = Timer.periodic(
++            const Duration(milliseconds: 120),
++            (timer) {
++              if (!mounted) {
++                timer.cancel();
++                return;
++              }
++              final poll = RustCdnProbe.poll(jobId);
++              if (poll == null) {
++                timer.cancel();
++                return;
++              }
++              for (final item in poll.results) {
++                final idx = CDNService.values.indexWhere(
++                  (s) => s.name == item.id,
++                );
++                if (idx >= 0) {
++                  _speedResults[idx].value = item.formatDisplay();
++                }
++              }
++              if (poll.done) {
++                timer.cancel();
++                RustCdnProbe.remove(jobId);
++                _rustProbeJobId = null;
++              }
++            },
++          );
++          return;
++        }
++      }
+       for (final service in CDNService.values) {
+         if (!mounted) return;
+         // 显式绕过全局自定义节点，否则每行测到的都是同一个自定义 host
+diff --git a/lib/pages/setting/widgets/cdn_node_dialog.dart b/lib/pages/setting/widgets/cdn_node_dialog.dart
+--- a/lib/pages/setting/widgets/cdn_node_dialog.dart
++++ b/lib/pages/setting/widgets/cdn_node_dialog.dart
+@@ -1,4 +1,10 @@
++import 'dart:async' show Timer;
++
+ import 'package:PiliPlus/common/widgets/flutter/popup_menu.dart';
++import 'package:PiliPlus/http/browser_ua.dart';
++import 'package:PiliPlus/http/constants.dart';
++import 'package:PiliPlus/rust_core/cdn_probe.dart';
++import 'package:PiliPlus/rust_core/stream_proxy.dart';
+ import 'package:PiliPlus/common/widgets/loading_widget/m3e_loading_indicator.dart';
+ import 'package:PiliPlus/models/video/play/url.dart';
+ import 'package:PiliPlus/pages/setting/widgets/cdn_select_dialog.dart';
+@@ -29,7 +35,12 @@
+   String? _region;
+   CdnSpeedTester? _tester;
+   final Map<String, ValueNotifier<String?>> _speedResults = {};
++  final Map<String, double> _speedMbps = {};
++  final Map<String, List<String>> _rankedHosts = {};
+   bool _refreshing = false;
++  bool _batchProbing = false;
++  int? _probeJobId;
++  Timer? _probeTimer;
+ 
+   String? get _currentHost {
+     if (widget.isLive) {
+@@ -40,8 +51,19 @@
+     return VideoUtils.customCDNUrl;
+   }
+ 
++  void _cancelBatchProbe() {
++    _probeTimer?.cancel();
++    _probeTimer = null;
++    if (_probeJobId case final id?) {
++      RustCdnProbe.remove(id);
++      _probeJobId = null;
++    }
++    _batchProbing = false;
++  }
++
+   @override
+   void dispose() {
++    _cancelBatchProbe();
+     _tester?.dispose();
+     for (final notifier in _speedResults.values) {
+       notifier.dispose();
+@@ -63,8 +85,79 @@
+   }
+ 
+   void _selectRegion(String region) {
++    _cancelBatchProbe();
+     setState(() => _region = region);
+     GStorage.localCache.put(LocalCacheKey.cdnNodeRegion, region);
++  }
++
++  Future<void> _batchProbeRegion(String region, List<String> hosts) async {
++    if (_batchProbing || hosts.isEmpty || !RustCdnProbe.isAvailable) return;
++    _cancelBatchProbe();
++    setState(() => _batchProbing = true);
++    for (final h in hosts) {
++      _speedResults.putIfAbsent(h, () => ValueNotifier<String?>(null)).value = '';
++      _speedMbps.remove(h);
++    }
++    try {
++      final tester = _tester ??= CdnSpeedTester(sample: widget.sample);
++      final sample = await tester.getSample();
++      if (!mounted) return;
++      final targets = [
++        for (final h in hosts)
++          (id: h, url: VideoUtils.getCdnUrl(sample.playUrls, customHost: h)),
++      ];
++      final jobId = RustCdnProbe.start(
++        targets: targets,
++        headers: {
++          'User-Agent': BrowserUa.pc,
++          'Referer': HttpString.baseUrl,
++        },
++        concurrency: 6,
++        maxBytes: 1024 * 1024,
++        timeoutMs: 4000,
++      );
++      if (jobId <= 0) {
++        if (mounted) setState(() => _batchProbing = false);
++        return;
++      }
++      _probeJobId = jobId;
++      _probeTimer = Timer.periodic(const Duration(milliseconds: 150), (timer) {
++        if (!mounted) {
++          _cancelBatchProbe();
++          return;
++        }
++        final poll = RustCdnProbe.poll(jobId);
++        if (poll == null) {
++          _cancelBatchProbe();
++          setState(() {});
++          return;
++        }
++        for (final item in poll.results) {
++          _speedResults[item.id]?.value = item.formatDisplay();
++          _speedMbps[item.id] = item.ok ? item.speedMbps : -1.0;
++        }
++        if (poll.done) {
++          final sorted = List<String>.from(hosts)
++            ..sort((a, b) => (_speedMbps[b] ?? -1.0).compareTo(_speedMbps[a] ?? -1.0));
++          _rankedHosts[region] = sorted;
++          final topFast = sorted.where((h) => (_speedMbps[h] ?? 0) > 0).take(3).toList();
++          if (topFast.isNotEmpty) {
++            RustStreamProxy.saveFastCdnHosts(topFast);
++            SmartDialog.showToast(
++              '测速完成：已将前 ${topFast.length} 个最快节点注入 Rust 并发代理',
++            );
++          }
++          _cancelBatchProbe();
++          setState(() {});
++        }
++      });
++    } catch (e) {
++      _cancelBatchProbe();
++      if (mounted) {
++        setState(() {});
++        SmartDialog.showToast('并发测速失败: $e');
++      }
++    }
+   }
+ 
+   Future<void> _testNode(String host) async {
+@@ -199,7 +292,8 @@
+           if (!nodes.containsKey(region)) {
+             region = _region = regions.first;
+           }
+-          final hosts = nodes[region]!;
++          final rawHosts = nodes[region]!;
++          final hosts = _rankedHosts[region] ?? rawHosts;
+           final currentHost = _currentHost;
+           final updateTime = CdnNodeStore.updateTime;
+           return Column(
+@@ -230,6 +324,20 @@
+                       ),
+                     ),
+                     const Spacer(),
++                    if (!widget.isLive && RustCdnProbe.isAvailable)
++                      TextButton.icon(
++                        style: TextButton.styleFrom(
++                          visualDensity: VisualDensity.compact,
++                          padding: const EdgeInsets.symmetric(horizontal: 8),
++                        ),
++                        icon: _batchProbing
++                            ? const M3ELoadingIndicator(size: Size.square(14))
++                            : const Icon(Icons.bolt_outlined, size: 16),
++                        label: Text(_batchProbing ? '测速中' : '并发优选'),
++                        onPressed: _batchProbing
++                            ? null
++                            : () => _batchProbeRegion(region, rawHosts),
++                      ),
+                     Text(
+                       '${hosts.length} 个节点',
+                       style: textTheme.bodySmall!.copyWith(
+diff --git a/lib/tcp/live.dart b/lib/tcp/live.dart
+--- a/lib/tcp/live.dart
++++ b/lib/tcp/live.dart
+@@ -4,6 +4,8 @@
+ import 'dart:typed_data';
+ 
+ import 'package:PiliPlus/http/init.dart';
++import 'package:PiliPlus/rust_core/live_danmaku.dart';
++import 'package:PiliPlus/utils/storage_pref.dart';
+ import 'package:PiliPlus/services/logger.dart';
+ import 'package:flutter/foundation.dart' show kDebugMode;
+ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+@@ -159,9 +161,39 @@
+   WebSocketChannel? _channel;
+   StreamSubscription? _socketSubscription;
+   Timer? _timer;
++  int? _rustSessionId;
++  Timer? _rustPollTimer;
+   static const String logTag = "LiveStreamService";
+ 
+   Future<void> init() async {
++    if (RustLiveDanmaku.isSupported &&
++        Pref.enableRustLiveDanmaku &&
++        RustLiveDanmaku.isAvailable) {
++      final sid = RustLiveDanmaku.connect(
++        servers: servers,
++        roomId: roomId,
++        uid: uid,
++        token: streamToken,
++      );
++      if (sid > 0) {
++        _rustSessionId = sid;
++        _rustPollTimer = Timer.periodic(
++          const Duration(milliseconds: 60),
++          (_) {
++            if (!_active) return;
++            final batch = RustLiveDanmaku.poll(sid, maxItems: 200);
++            if (batch == null || batch.messages.isEmpty) return;
++            for (final msgBody in batch.messages) {
++              if (!_active) break;
++              for (final f in _eventListeners) {
++                f(msgBody);
++              }
++            }
++          },
++        );
++        return;
++      }
++    }
+     final authPackage = AuthPackage(
+       header: const PackageHeader(
+         protocolVer: 1,
+@@ -313,6 +345,12 @@
+   void close() {
+     _active = false;
+     if (kDebugMode) logger.i("$logTag close $hashCode");
++    _rustPollTimer?.cancel();
++    _rustPollTimer = null;
++    if (_rustSessionId case final sid?) {
++      RustLiveDanmaku.close(sid);
++      _rustSessionId = null;
++    }
+     _timer?.cancel();
+     _timer = null;
+     _eventListeners.clear();
