@@ -1,0 +1,308 @@
+diff --git a/windows/angle_surface_manager.h b/windows/angle_surface_manager.h
+--- a/windows/angle_surface_manager.h
++++ b/windows/angle_surface_manager.h
+@@ -49,12 +49,16 @@
+ 
+   void Draw(std::function<void()> callback);
+ 
+-  void Read();
++  HANDLE Read();
+ 
+   void MakeCurrent(bool value);
+ 
+  private:
++  static constexpr int32_t kExternalBufferCount = 3;
++
+   void SwapBuffers();
++
++  void WaitForCopyCompletion();
+ 
+   void Create();
+ 
+@@ -77,7 +81,12 @@
+   ID3D11Device* d3d_11_device_ = nullptr;
+   ID3D11DeviceContext* d3d_11_device_context_ = nullptr;
+   Microsoft::WRL::ComPtr<ID3D11Texture2D> internal_d3d_11_texture_2D_;
+-  Microsoft::WRL::ComPtr<ID3D11Texture2D> d3d_11_texture_2D_;
++  Microsoft::WRL::ComPtr<ID3D11Texture2D>
++      external_textures_[kExternalBufferCount];
++  HANDLE external_handles_[kExternalBufferCount] = {};
++  Microsoft::WRL::ComPtr<ID3D11Query> copy_event_query_;
++  int32_t flutter_slot_ = -1;
++  int32_t published_slot_ = -1;
+   // ANGLE
+   EGLSurface surface_ = EGL_NO_SURFACE;
+   EGLDisplay display_ = EGL_NO_DISPLAY;
+diff --git a/windows/angle_surface_manager.cc b/windows/angle_surface_manager.cc
+--- a/windows/angle_surface_manager.cc
++++ b/windows/angle_surface_manager.cc
+@@ -32,6 +32,7 @@
+ }
+ 
+ ANGLESurfaceManager::~ANGLESurfaceManager() {
++  ::WaitForSingleObject(mutex_, INFINITE);
+   CleanUp(true);
+   ::ReleaseMutex(mutex_);
+   ::CloseHandle(mutex_);
+@@ -39,31 +40,70 @@
+ }
+ 
+ void ANGLESurfaceManager::SetSize(int32_t width, int32_t height) {
++  ::WaitForSingleObject(mutex_, INFINITE);
+   if (width == width_ && height == height_) {
++    ::ReleaseMutex(mutex_);
+     return;
+   }
+   width_ = width;
+   height_ = height;
+-  Create();
++  try {
++    Create();
++  } catch (...) {
++    ::ReleaseMutex(mutex_);
++    throw;
++  }
++  ::ReleaseMutex(mutex_);
+ }
+ 
+ void ANGLESurfaceManager::Draw(std::function<void()> callback) {
+-  ::WaitForSingleObject(mutex_, INFINITE);
++  // Render into the private internal texture on the worker thread without
++  // blocking Flutter's raster thread.
+   MakeCurrent(true);
+   callback();
+   SwapBuffers();
+   MakeCurrent(false);
++
++  // Mailbox triple-buffering: select an external slot that is neither being
++  // sampled by Flutter nor waiting as the latest published frame.
++  int32_t write_slot = 0;
++  ::WaitForSingleObject(mutex_, INFINITE);
++  for (int32_t i = 0; i < kExternalBufferCount; ++i) {
++    if (i != flutter_slot_ && i != published_slot_) {
++      write_slot = i;
++      break;
++    }
++  }
+   ::ReleaseMutex(mutex_);
+-}
+-
+-void ANGLESurfaceManager::Read() {
++
++  if (d3d_11_device_context_ != nullptr &&
++      internal_d3d_11_texture_2D_ != nullptr &&
++      external_textures_[write_slot] != nullptr &&
++      external_handles_[write_slot] != nullptr) {
++    d3d_11_device_context_->CopyResource(
++        external_textures_[write_slot].Get(),
++        internal_d3d_11_texture_2D_.Get());
++    // Wait until the GPU finishes copying all pixels (critical for 4K)
++    // before exposing the shared handle to Flutter's separate D3D11 device.
++    WaitForCopyCompletion();
++
++    ::WaitForSingleObject(mutex_, INFINITE);
++    published_slot_ = write_slot;
++    handle_ = external_handles_[write_slot];
++    ::ReleaseMutex(mutex_);
++  }
++}
++
++HANDLE ANGLESurfaceManager::Read() {
+   ::WaitForSingleObject(mutex_, INFINITE);
+-  if (d3d_11_device_context_ != nullptr) {
+-    d3d_11_device_context_->CopyResource(d3d_11_texture_2D_.Get(),
+-                                         internal_d3d_11_texture_2D_.Get());
+-    d3d_11_device_context_->Flush();
+-  }
++  if (published_slot_ >= 0 && published_slot_ < kExternalBufferCount &&
++      external_handles_[published_slot_] != nullptr) {
++    flutter_slot_ = published_slot_;
++    handle_ = external_handles_[flutter_slot_];
++  }
++  HANDLE out_handle = handle_;
+   ::ReleaseMutex(mutex_);
++  return out_handle;
+ }
+ 
+ void ANGLESurfaceManager::MakeCurrent(bool value) {
+@@ -78,6 +118,30 @@
+   glFinish();
+ }
+ 
++void ANGLESurfaceManager::WaitForCopyCompletion() {
++  if (d3d_11_device_context_ == nullptr) {
++    return;
++  }
++  if (copy_event_query_ != nullptr) {
++    d3d_11_device_context_->End(copy_event_query_.Get());
++    d3d_11_device_context_->Flush();
++    const ULONGLONG start_tick = ::GetTickCount64();
++    while (true) {
++      const HRESULT hr = d3d_11_device_context_->GetData(
++          copy_event_query_.Get(), nullptr, 0, 0);
++      if (hr != S_FALSE) {
++        break;
++      }
++      if (::GetTickCount64() - start_tick > 50ULL) {
++        break;
++      }
++      ::SwitchToThread();
++    }
++  } else {
++    d3d_11_device_context_->Flush();
++  }
++}
++
+ void ANGLESurfaceManager::Create() {
+   CleanUp(false);
+   if (!CreateD3DTexture()) {
+@@ -115,15 +179,6 @@
+       eglTerminate(display_);
+     }
+     display_ = EGL_NO_DISPLAY;
+-    // Release D3D device & context if the instance is being destroyed.
+-    if (d3d_11_device_context_) {
+-      d3d_11_device_context_->Release();
+-      d3d_11_device_context_ = nullptr;
+-    }
+-    if (d3d_11_device_) {
+-      d3d_11_device_->Release();
+-      d3d_11_device_ = nullptr;
+-    }
+   } else {
+     // Clear context & destroy existing |surface_|.
+     eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, context_);
+@@ -132,14 +187,26 @@
+     }
+     surface_ = EGL_NO_SURFACE;
+   }
+-  // Release D3D 11 texture(s).
+-  if (internal_d3d_11_texture_2D_) {
+-    internal_d3d_11_texture_2D_->Release();
+-    internal_d3d_11_texture_2D_ = nullptr;
+-  }
+-  if (d3d_11_texture_2D_) {
+-    d3d_11_texture_2D_->Release();
+-    d3d_11_texture_2D_ = nullptr;
++  // Release D3D 11 textures before releasing the D3D 11 device.
++  internal_d3d_11_texture_2D_.Reset();
++  internal_handle_ = nullptr;
++  for (int32_t i = 0; i < kExternalBufferCount; ++i) {
++    external_textures_[i].Reset();
++    external_handles_[i] = nullptr;
++  }
++  handle_ = nullptr;
++  flutter_slot_ = -1;
++  published_slot_ = -1;
++  if (release_context) {
++    copy_event_query_.Reset();
++    if (d3d_11_device_context_) {
++      d3d_11_device_context_->Release();
++      d3d_11_device_context_ = nullptr;
++    }
++    if (d3d_11_device_) {
++      d3d_11_device_->Release();
++      d3d_11_device_ = nullptr;
++    }
+   }
+ }
+ 
+@@ -210,28 +277,44 @@
+   // requested using |ID3D11DeviceContext::CopyResource|. This prevents any kind
+   // of synchronization issues.
+ 
+-  // Internal.
+-  auto hr = d3d_11_device_->CreateTexture2D(&d3d11_texture2D_desc, nullptr,
+-                                            &internal_d3d_11_texture_2D_);
++  // Create GPU event query for cross-device copy completion sync.
++  if (!copy_event_query_) {
++    D3D11_QUERY_DESC query_desc{};
++    query_desc.Query = D3D11_QUERY_EVENT;
++    query_desc.MiscFlags = 0;
++    auto qhr = d3d_11_device_->CreateQuery(
++        &query_desc, copy_event_query_.ReleaseAndGetAddressOf());
++    if (FAILED(qhr)) {
++      copy_event_query_.Reset();
++    }
++  }
++
++  // Internal render target bound to ANGLE.
++  auto hr = d3d_11_device_->CreateTexture2D(
++      &d3d11_texture2D_desc, nullptr,
++      internal_d3d_11_texture_2D_.ReleaseAndGetAddressOf());
+   CHECK_HRESULT("ID3D11Device::CreateTexture2D");
+   auto resource = Microsoft::WRL::ComPtr<IDXGIResource>{};
+   hr = internal_d3d_11_texture_2D_.As(&resource);
+   CHECK_HRESULT("ID3D11Texture2D::As");
+-  // Retrieve the shared |HANDLE| for interop.
+   hr = resource->GetSharedHandle(&internal_handle_);
+   CHECK_HRESULT("IDXGIResource::GetSharedHandle");
+-  internal_d3d_11_texture_2D_->AddRef();
+-
+-  // External.
+-  hr = d3d_11_device_->CreateTexture2D(&d3d11_texture2D_desc, nullptr,
+-                                       &d3d_11_texture_2D_);
+-  CHECK_HRESULT("ID3D11Device::CreateTexture2D");
+-  hr = d3d_11_texture_2D_.As(&resource);
+-  CHECK_HRESULT("ID3D11Texture2D::As");
+-  // Retrieve the shared |HANDLE| for interop.
+-  hr = resource->GetSharedHandle(&handle_);
+-  CHECK_HRESULT("IDXGIResource::GetSharedHandle");
+-  d3d_11_texture_2D_->AddRef();
++
++  // Triple-buffered external shared textures for tear-free Flutter sampling.
++  for (int32_t i = 0; i < kExternalBufferCount; ++i) {
++    hr = d3d_11_device_->CreateTexture2D(
++        &d3d11_texture2D_desc, nullptr,
++        external_textures_[i].ReleaseAndGetAddressOf());
++    CHECK_HRESULT("ID3D11Device::CreateTexture2D");
++    resource.Reset();
++    hr = external_textures_[i].As(&resource);
++    CHECK_HRESULT("ID3D11Texture2D::As");
++    hr = resource->GetSharedHandle(&external_handles_[i]);
++    CHECK_HRESULT("IDXGIResource::GetSharedHandle");
++  }
++  handle_ = external_handles_[0];
++  flutter_slot_ = -1;
++  published_slot_ = -1;
+ 
+   return true;
+ }
+diff --git a/windows/video_output.cc b/windows/video_output.cc
+--- a/windows/video_output.cc
++++ b/windows/video_output.cc
+@@ -292,7 +292,10 @@
+             }
+           }
+         });
+-    texture_id_ = 0;
++    {
++      std::lock_guard<std::mutex> lock(textures_mutex_);
++      texture_id_ = 0;
++    }
+   }
+   // H/W
+   if (surface_manager_ != nullptr) {
+@@ -312,12 +315,17 @@
+         std::make_unique<flutter::TextureVariant>(flutter::GpuSurfaceTexture(
+             kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle, [&](auto, auto) {
+               std::lock_guard<std::mutex> lock(textures_mutex_);
+-              if (texture_id_) {
+-                surface_manager_->Read();
+-                return textures_.at(texture_id_).get();
+-              } else {
+-                return (FlutterDesktopGpuSurfaceDescriptor*)nullptr;
++              if (texture_id_ && surface_manager_ != nullptr) {
++                auto it = textures_.find(texture_id_);
++                if (it != textures_.end()) {
++                  HANDLE ready_handle = surface_manager_->Read();
++                  if (ready_handle != nullptr) {
++                    it->second->handle = ready_handle;
++                  }
++                  return it->second.get();
++                }
+               }
++              return (FlutterDesktopGpuSurfaceDescriptor*)nullptr;
+             }));
+     // Register new texture.
+     texture_id_ =
