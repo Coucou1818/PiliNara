@@ -1,4 +1,4 @@
-name: Build Windows x64 (Rust Core Suite + Audio Boost + Full libmpv)
+name: Build Windows x64 (Rust Core Suite + Audio Boost + 4K Tear-Free)
 
 on:
   workflow_dispatch:
@@ -9,13 +9,14 @@ on:
       - 'rust/pili_core/**'
       - 'lib/rust_core/**'
       - 'lib/scripts/rust_stream_proxy.patch'
+      - 'lib/scripts/media_kit_win_tearfree.patch'
       - 'lib/models/common/audio_normalization.dart'
       - 'lib/pages/setting/models/play_settings.dart'
       - '.github/workflows/win_x64_audio_boost.yml'
 
 jobs:
   build-windows-audio-boost:
-    name: Build Windows x64 (RustCore Suite + AudioBoost)
+    name: Build Windows x64 (RustCore + AudioBoost + 4K Tear-Free)
     runs-on: windows-latest
     steps:
       - name: Checkout code
@@ -61,6 +62,68 @@ jobs:
       - name: Apply Patch
         shell: pwsh
         run: lib/scripts/patch.ps1 windows
+
+      - name: Apply Windows 4K Tear-Free MediaKit Patch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkgCfg = Get-Content -Path '.dart_tool/package_config.json' -Raw | ConvertFrom-Json
+          $mkv = $pkgCfg.packages | Where-Object { $_.name -eq 'media_kit_video' } | Select-Object -First 1
+          if (-not $mkv) {
+            throw "media_kit_video not found in .dart_tool/package_config.json"
+          }
+          if ($mkv.rootUri -like 'file:*') {
+            $rootPath = ([System.Uri]$mkv.rootUri).LocalPath
+          } else {
+            $rootPath = (Resolve-Path (Join-Path '.dart_tool' $mkv.rootUri)).Path
+          }
+          $rootPath = $rootPath.TrimEnd('\', '/')
+          Write-Host "Found media_kit_video at: $rootPath"
+          $angleCc = Join-Path $rootPath 'windows\angle_surface_manager.cc'
+          if (-not (Test-Path $angleCc)) {
+            throw "angle_surface_manager.cc not found at: $angleCc"
+          }
+          if (Select-String -Path $angleCc -Pattern 'kExternalBufferCount' -Quiet) {
+            Write-Host "media_kit_win_tearfree.patch already applied"
+          } else {
+            $patchAbs = (Resolve-Path 'lib/scripts/media_kit_win_tearfree.patch').Path
+            $gitRoot = $null
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+              $out = & git -C $rootPath rev-parse --show-toplevel 2>$null
+              if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace("$out")) {
+                $gitRoot = "$out".Trim()
+              }
+            } catch {}
+            $ErrorActionPreference = $prevPref
+            if ($gitRoot) {
+              $relDir = [System.IO.Path]::GetRelativePath($gitRoot, $rootPath).Replace('\', '/')
+              Push-Location $gitRoot
+              try {
+                if ($relDir -eq '.' -or [string]::IsNullOrWhiteSpace($relDir)) {
+                  git apply --ignore-space-change --ignore-whitespace $patchAbs
+                } else {
+                  git apply --ignore-space-change --ignore-whitespace "--directory=$relDir" $patchAbs
+                }
+                if ($LASTEXITCODE -ne 0) { throw "Failed to apply media_kit_win_tearfree.patch (git root: $gitRoot, rel: $relDir)" }
+              } finally {
+                Pop-Location
+              }
+            } else {
+              Push-Location $rootPath
+              try {
+                git apply --ignore-space-change --ignore-whitespace $patchAbs
+                if ($LASTEXITCODE -ne 0) { throw "Failed to apply media_kit_win_tearfree.patch" }
+              } finally {
+                Pop-Location
+              }
+            }
+          }
+          if (-not (Select-String -Path $angleCc -Pattern 'WaitForCopyCompletion' -Quiet)) {
+            throw "Verification failed: WaitForCopyCompletion missing after patch"
+          }
+          Write-Host "Applied and verified Windows 4K Tear-Free MediaKit patch cleanly"
 
       - name: Build Windows Release
         shell: pwsh
@@ -130,11 +193,11 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path Release/PiliNara-Win | Out-Null
           Copy-Item -Path "build/windows/x64/runner/Release/*" -Destination "Release/PiliNara-Win/" -Recurse -Force
-          Compress-Archive -Path "Release/PiliNara-Win" -DestinationPath "PiliNara_windows_${{ env.version }}_x64_RustCore_AudioBoost_portable.zip" -Force
+          Compress-Archive -Path "Release/PiliNara-Win" -DestinationPath "PiliNara_windows_${{ env.version }}_x64_RustCore_AudioBoost_TearFree_portable.zip" -Force
 
       - name: Upload Windows Portable Artifact
         uses: actions/upload-artifact@v7
         with:
           archive: false
-          name: PiliNara-Windows-x64-RustCore-AudioBoost-portable
-          path: PiliNara_windows_*_x64_RustCore_AudioBoost_portable.zip
+          name: PiliNara-Windows-x64-RustCore-AudioBoost-TearFree-portable
+          path: PiliNara_windows_*_x64_RustCore_AudioBoost_TearFree_portable.zip
