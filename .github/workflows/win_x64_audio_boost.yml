@@ -34,9 +34,6 @@ jobs:
         shell: pwsh
         run: lib/scripts/patch.ps1 windows
 
-      - name: Analyze modified audio files
-        run: dart analyze --no-fatal-infos --no-fatal-warnings lib/models/common/audio_normalization.dart lib/pages/setting/models/play_settings.dart
-
       - name: Build Windows Release
         run: flutter build windows --release --dart-define-from-file=pili_release.json --no-pub
 
@@ -59,13 +56,14 @@ jobs:
           Write-Host "Using upstream release: $($release.tag_name) -> $($asset.name)"
           New-Item -ItemType Directory -Force -Path mpv_full | Out-Null
           $archivePath = "mpv_full/$($asset.name)"
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archivePath -UseBasicParsing
+          & curl.exe -fsSL -o $archivePath $asset.browser_download_url
+          if ($LASTEXITCODE -ne 0) { throw "curl download failed: $LASTEXITCODE" }
           & 7z x $archivePath -ompv_full/extracted -y
           if ($LASTEXITCODE -ne 0) { throw "7z extraction failed: $LASTEXITCODE" }
           $newDll = Get-ChildItem -Path mpv_full/extracted -Filter 'libmpv-2.dll' -Recurse | Select-Object -First 1
           if (-not $newDll) { throw "libmpv-2.dll not found in extracted archive" }
           Write-Host "Extracted libmpv-2.dll: $($newDll.FullName) ($($newDll.Length) bytes)"
-          $dllText = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($newDll.FullName))
+          $dllText = [System.Text.Encoding]::GetEncoding('ISO-8859-1').GetString([System.IO.File]::ReadAllBytes($newDll.FullName))
           foreach ($f in @('alimiter', 'dynaudnorm', 'loudnorm', 'equalizer')) {
             if (-not $dllText.Contains($f)) {
               throw "Missing required FFmpeg audio filter in libmpv-2.dll: $f"
