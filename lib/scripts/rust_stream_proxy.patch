@@ -1,0 +1,176 @@
+diff --git a/lib/utils/storage_key.dart b/lib/utils/storage_key.dart
+--- a/lib/utils/storage_key.dart
++++ b/lib/utils/storage_key.dart
+@@ -351,7 +351,9 @@
+       remarkReplaceName = 'remarkReplaceName',
+       appFont = 'appFont',
+       customAppFont = 'customAppFont',
+-      customAppFontNames = 'customAppFontNames';
++      customAppFontNames = 'customAppFontNames',
++      enableRustStreamProxy = 'enableRustStreamProxy',
++      rustProxyConcurrency = 'rustProxyConcurrency';
+ }
+ 
+ abstract final class LocalCacheKey {
+diff --git a/lib/utils/storage_pref.dart b/lib/utils/storage_pref.dart
+--- a/lib/utils/storage_pref.dart
++++ b/lib/utils/storage_pref.dart
+@@ -1837,4 +1837,10 @@
+ 
+   static bool get cachePlayInfo =>
+       _setting.get(SettingBoxKey.cachePlayInfo, defaultValue: true);
++
++  static bool get enableRustStreamProxy =>
++      _setting.get(SettingBoxKey.enableRustStreamProxy, defaultValue: true);
++
++  static int get rustProxyConcurrency =>
++      _setting.get(SettingBoxKey.rustProxyConcurrency, defaultValue: 4);
+ }
+diff --git a/lib/utils/video_utils.dart b/lib/utils/video_utils.dart
+--- a/lib/utils/video_utils.dart
++++ b/lib/utils/video_utils.dart
+@@ -4,6 +4,7 @@
+ import 'package:PiliPlus/models/video/play/url.dart'
+     show AudioItem, VideoItem, FormatItem;
+ import 'package:PiliPlus/models_new/live/live_room_play_info/codec.dart';
++import 'package:PiliPlus/rust_core/stream_proxy.dart';
+ import 'package:PiliPlus/utils/cdn_node_store.dart';
+ import 'package:PiliPlus/utils/extension/iterable_ext.dart';
+ import 'package:PiliPlus/utils/storage_pref.dart';
+@@ -78,6 +79,26 @@
+   /// [customHost] 显式指定自定义节点（节点测速用）；未传时按 [applyCustomCDN]
+   /// 决定是否采用全局自定义节点。全局自定义生效时完全旁路枚举语义。
+   static String getCdnUrl(
++    Iterable<String> urls, {
++    CDNService? defaultCDNService,
++    String? customHost,
++    bool applyCustomCDN = true,
++    bool isAudio = false,
++  }) {
++    final selected = _resolveCdnUrl(
++      urls,
++      defaultCDNService: defaultCDNService,
++      customHost: customHost,
++      applyCustomCDN: applyCustomCDN,
++      isAudio: isAudio,
++    );
++    if (applyCustomCDN && customHost == null) {
++      RustStreamProxy.recordCandidates(selected, urls);
++    }
++    return selected;
++  }
++
++  static String _resolveCdnUrl(
+     Iterable<String> urls, {
+     CDNService? defaultCDNService,
+     String? customHost,
+diff --git a/lib/plugin/pl_player/controller.dart b/lib/plugin/pl_player/controller.dart
+--- a/lib/plugin/pl_player/controller.dart
++++ b/lib/plugin/pl_player/controller.dart
+@@ -31,6 +31,7 @@
+ import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
+ import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
+ import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
++import 'package:PiliPlus/rust_core/stream_proxy.dart';
+ import 'package:PiliPlus/services/live_pip_overlay_service.dart';
+ import 'package:PiliPlus/services/pip_overlay_service.dart';
+ import 'package:PiliPlus/services/service_locator.dart';
+@@ -1286,7 +1287,22 @@
+     };
+ 
+     String video = dataSource.videoSource;
+-    if (dataSource.audioSource case final audio? when (audio.isNotEmpty)) {
++    String? audio = dataSource.audioSource;
++    if (dataSource is NetworkSource && !isLive) {
++      video = RustStreamProxy.wrapIfEnabled(
++        video,
++        userAgent: BrowserUa.pc,
++        referer: HttpString.baseUrl,
++      );
++      if (audio != null && audio.isNotEmpty) {
++        audio = RustStreamProxy.wrapIfEnabled(
++          audio,
++          userAgent: BrowserUa.pc,
++          referer: HttpString.baseUrl,
++        );
++      }
++    }
++    if (audio != null && audio.isNotEmpty) {
+       if (onlyPlayAudio.value) {
+         video = audio;
+       } else {
+diff --git a/lib/pages/setting/models/video_settings.dart b/lib/pages/setting/models/video_settings.dart
+--- a/lib/pages/setting/models/video_settings.dart
++++ b/lib/pages/setting/models/video_settings.dart
+@@ -9,6 +9,7 @@
+ import 'package:PiliPlus/pages/setting/widgets/select_dialog.dart';
+ import 'package:PiliPlus/plugin/pl_player/models/audio_output_type.dart';
+ import 'package:PiliPlus/plugin/pl_player/models/hwdec_type.dart';
++import 'package:PiliPlus/rust_core/stream_proxy.dart';
+ import 'package:PiliPlus/services/service_locator.dart';
+ import 'package:PiliPlus/utils/filtering_text.dart';
+ import 'package:PiliPlus/utils/storage.dart';
+@@ -83,6 +84,32 @@
+     defaultVal: false,
+     onChanged: (value) => VideoUtils.disableAudioCDN = value,
+   ),
++  if (Platform.isWindows)
++    SwitchModel(
++      title: 'Rust 多 CDN 并发拉流加速',
++      subtitle: '内置 Rust 本地代理：Range 多分片并发预取 + 备用节点自动故障转移，提升高码率加载与拖动流畅度',
++      leading: const Icon(Icons.rocket_launch_outlined),
++      setKey: SettingBoxKey.enableRustStreamProxy,
++      defaultVal: true,
++      onChanged: (value) {
++        if (value) {
++          RustStreamProxy.ensureStarted();
++        }
++      },
++    ),
++  if (Platform.isWindows)
++    NormalModel(
++      title: 'Rust 并发拉流线程数与状态',
++      leading: const Icon(Icons.tune_outlined),
++      getSubtitle: () {
++        final stats = RustStreamProxy.getStats();
++        final statusText = stats != null
++            ? stats.formatSummary()
++            : (Pref.enableRustStreamProxy ? '待机中（播放网络视频时自动启动）' : '已关闭');
++        return '并发数：${Pref.rustProxyConcurrency} 线程\n$statusText';
++      },
++      onTap: _showRustProxyConcurrencyDialog,
++    ),
+   if (Platform.isAndroid || Platform.isIOS)
+     NormalModel(
+       title: '半屏默认画质',
+@@ -534,6 +561,30 @@
+   }
+ }
+ 
++Future<void> _showRustProxyConcurrencyDialog(
++  BuildContext context,
++  VoidCallback setState,
++) async {
++  final res = await showDialog<int>(
++    context: context,
++    builder: (context) => SelectDialog<int>(
++      title: 'Rust 拉流并发线程数',
++      value: Pref.rustProxyConcurrency,
++      values: const [
++        (2, '2 线程（低带宽/省资源）'),
++        (4, '4 线程（推荐）'),
++        (6, '6 线程（高码率 4K/8K）'),
++        (8, '8 线程（极限并发）'),
++      ],
++    ),
++  );
++  if (res != null) {
++    await GStorage.setting.put(SettingBoxKey.rustProxyConcurrency, res);
++    RustStreamProxy.updateConcurrency(res);
++    setState();
++  }
++}
++
+ Future<void> _showHwDecDialog(
+   BuildContext context,
+   VoidCallback setState,

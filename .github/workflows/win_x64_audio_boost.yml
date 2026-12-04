@@ -1,4 +1,4 @@
-name: Build Windows x64 (Audio Boost + Full libmpv)
+name: Build Windows x64 (Rust Stream Proxy + Audio Boost + Full libmpv)
 
 on:
   workflow_dispatch:
@@ -6,19 +6,47 @@ on:
     branches:
       - main
     paths:
+      - 'rust/pili_core/**'
+      - 'lib/rust_core/**'
+      - 'lib/scripts/rust_stream_proxy.patch'
       - 'lib/models/common/audio_normalization.dart'
       - 'lib/pages/setting/models/play_settings.dart'
       - '.github/workflows/win_x64_audio_boost.yml'
 
 jobs:
   build-windows-audio-boost:
-    name: Build Windows x64 AudioBoost
+    name: Build Windows x64 (RustProxy + AudioBoost)
     runs-on: windows-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Build and Test Rust Core (pili_core.dll)
+        shell: pwsh
+        working-directory: rust/pili_core
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustc --version
+          cargo --version
+          cargo test -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "Rust tests failed: $LASTEXITCODE" }
+          cargo build --release
+          if ($LASTEXITCODE -ne 0) { throw "Rust release build failed: $LASTEXITCODE" }
+          if (-not (Test-Path "target/release/pili_core.dll")) {
+            throw "pili_core.dll was not produced"
+          }
+          $dll = Get-Item "target/release/pili_core.dll"
+          Write-Host "Built pili_core.dll successfully ($($dll.Length) bytes)"
+
+      - name: Apply Rust Stream Proxy Dart Patch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git apply --ignore-space-change --ignore-whitespace lib/scripts/rust_stream_proxy.patch
+          if ($LASTEXITCODE -ne 0) { throw "Failed to apply rust_stream_proxy.patch" }
+          Write-Host "Applied rust_stream_proxy.patch cleanly"
 
       - name: Setup flutter
         uses: subosito/flutter-action@v2
@@ -37,12 +65,18 @@ jobs:
       - name: Build Windows Release
         run: flutter build windows --release --dart-define-from-file=pili_release.json --no-pub
 
-      - name: Replace libmpv-2.dll with full-filter upstream build
+      - name: Bundle pili_core.dll and full-filter libmpv-2.dll
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $releaseDir = "build/windows/x64/runner/Release"
+          if (-not (Test-Path $releaseDir)) { throw "Release dir not found: $releaseDir" }
+
+          Copy-Item -Path "rust/pili_core/target/release/pili_core.dll" -Destination "$releaseDir/pili_core.dll" -Force
+          Write-Host "Bundled pili_core.dll into $releaseDir"
+
           $headers = @{
             'User-Agent'    = 'PiliNara-AudioBoost-CI'
             'Accept'        = 'application/vnd.github+json'
@@ -70,7 +104,7 @@ jobs:
             }
             Write-Host "Verified filter present: $f"
           }
-          $targetDll = "build/windows/x64/runner/Release/libmpv-2.dll"
+          $targetDll = "$releaseDir/libmpv-2.dll"
           if (-not (Test-Path $targetDll)) { throw "Target DLL not found: $targetDll" }
           Copy-Item -Path $newDll.FullName -Destination $targetDll -Force
           Write-Host "Replaced $targetDll successfully"
@@ -80,11 +114,11 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path Release/PiliNara-Win | Out-Null
           Copy-Item -Path "build/windows/x64/runner/Release/*" -Destination "Release/PiliNara-Win/" -Recurse -Force
-          Compress-Archive -Path "Release/PiliNara-Win" -DestinationPath "PiliNara_windows_${{ env.version }}_x64_AudioBoost_portable.zip" -Force
+          Compress-Archive -Path "Release/PiliNara-Win" -DestinationPath "PiliNara_windows_${{ env.version }}_x64_RustProxy_AudioBoost_portable.zip" -Force
 
       - name: Upload Windows Portable Artifact
         uses: actions/upload-artifact@v7
         with:
           archive: false
-          name: PiliNara-Windows-x64-AudioBoost-portable
-          path: PiliNara_windows_*_x64_AudioBoost_portable.zip
+          name: PiliNara-Windows-x64-RustProxy-AudioBoost-portable
+          path: PiliNara_windows_*_x64_RustProxy_AudioBoost_portable.zip
