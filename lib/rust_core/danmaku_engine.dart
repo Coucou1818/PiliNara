@@ -54,6 +54,10 @@ typedef _DensityDart =
       int durationMs,
     );
 
+/// Windows FFI bridge for Rust Danmaku engines:
+/// 1. Portrait WebMask binary/GZip/SVG parser
+/// 2. Pakku-style danmaku smart clustering (offloaded to Rust threadpool)
+/// 3. Gaussian-smoothed high-energy danmaku density curve
 abstract final class RustDanmakuEngine {
   static _ParseWebMaskDart? _parseWebMask;
   static _InitPinyinDart? _initPinyin;
@@ -107,6 +111,8 @@ abstract final class RustDanmakuEngine {
     }
   }
 
+  /// Parse a compressed WebMask segment in a background isolate via Rust FFI.
+  /// Returns `null` if Rust core is unavailable so caller can fall back to Dart.
   static Future<WebMaskSegmentData?> parseWebMaskSegmentAsync(
     Uint8List compressed,
   ) async {
@@ -175,7 +181,11 @@ abstract final class RustDanmakuEngine {
     Future<String> Function(String path) dictionaryLoader,
   ) async {
     if (_pinyinLoaded || !_ensureBound() || _initPinyin == null) return;
-    if (_pinyinLoading != null) return _pinyinLoading;
+    final pending = _pinyinLoading;
+    if (pending != null) {
+      await pending;
+      return;
+    }
     final future = () async {
       final dictContent = await dictionaryLoader(
         DanmakuPinyinEncoder.assetPath,
@@ -205,6 +215,8 @@ abstract final class RustDanmakuEngine {
     }
   }
 
+  /// Offload Pakku-style danmaku segment clustering to Rust's native worker threadpool.
+  /// Preserves 100% of original Protobuf fields on [DanmakuElem].
   static Future<List<DanmakuElem>?> mergeSegmentAsync({
     required DanmakuMergeConfig config,
     required List<DanmakuElem> currentSegment,
@@ -316,6 +328,8 @@ abstract final class RustDanmakuEngine {
     }
   }
 
+  /// Compute Gaussian-smoothed danmaku density trend in native Rust.
+  /// Returns `null` if unavailable or empty so caller can fall back to Dart.
   static List<double>? computeDensityTrend(
     List<DanmakuElem> validElems,
     int durationMs,
