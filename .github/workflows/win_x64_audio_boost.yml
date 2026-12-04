@@ -63,7 +63,23 @@ jobs:
         run: lib/scripts/patch.ps1 windows
 
       - name: Build Windows Release
-        run: flutter build windows --release --dart-define-from-file=pili_release.json --no-pub
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          flutter build windows --release --dart-define-from-file=pili_release.json --no-pub 2>&1 | Tee-Object -FilePath build_windows.log
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            $lines = @(Get-Content build_windows.log)
+            $errLines = @($lines | Where-Object { $_ -match '(Error:|error |FAILURE|Exception|CMake Error|\.dart:\d+:\d+)' })
+            if ($errLines.Count -eq 0) {
+              $errLines = @($lines | Select-Object -Last 30)
+            }
+            $joined = ($errLines | Select-Object -First 40) -join "`n"
+            $msg = ($joined -replace '%','%25' -replace "`r",'' -replace "`n",'%0A')
+            Write-Host "::error title=FlutterBuild::$msg"
+            exit $exitCode
+          }
 
       - name: Bundle pili_core.dll and full-filter libmpv-2.dll
         shell: pwsh
