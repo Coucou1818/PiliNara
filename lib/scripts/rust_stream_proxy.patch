@@ -575,15 +575,19 @@ diff --git a/lib/pages/danmaku/mask/controller.dart b/lib/pages/danmaku/mask/con
  import 'package:PiliPlus/utils/accounts/account.dart';
  import 'package:PiliPlus/utils/storage.dart';
  import 'package:PiliPlus/utils/storage_key.dart';
-@@ -250,7 +251,10 @@
+@@ -250,7 +251,14 @@
        if (range.totalLength != index.totalLength) {
          throw const FormatException('Inconsistent webmask total length');
        }
 -      final segment = await compute(parseWebMaskSegment, range.bytes);
-+      final segment = (RustDanmakuEngine.isSupported && Pref.enableRustDanmaku
++      final WebMaskSegmentData segment =
++          (RustDanmakuEngine.isSupported && Pref.enableRustDanmaku
 +              ? await RustDanmakuEngine.parseWebMaskSegmentAsync(range.bytes)
 +              : null) ??
-+          await compute(parseWebMaskSegment, range.bytes);
++          await compute<Uint8List, WebMaskSegmentData>(
++            parseWebMaskSegment,
++            range.bytes,
++          );
        if (!_isCurrent(generation) || token.isCancelled) return;
        _segments[segmentIndex] = segment;
        _trimCache(segmentIndex);
