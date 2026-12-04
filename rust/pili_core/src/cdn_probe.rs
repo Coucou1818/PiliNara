@@ -364,7 +364,7 @@ pub fn remove_probe(job_id: u64) {
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use http_body_util::{BodyExt, Full};
+    use http_body_util::Full;
     use hyper::body::Incoming;
     use hyper::header::{ACCEPT_RANGES, CONTENT_LENGTH};
     use hyper::server::conn::http1;
@@ -393,13 +393,10 @@ mod tests {
                                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                             }
                             if fail {
-                                return Ok::<_, Infallible>(
+                                return Ok::<Response<Full<Bytes>>, Infallible>(
                                     Response::builder()
                                         .status(StatusCode::FORBIDDEN)
-                                        .body(
-                                            Full::new(Bytes::from_static(b"403"))
-                                                .map_err(|n| match n {}),
-                                        )
+                                        .body(Full::new(Bytes::from_static(b"403")))
                                         .unwrap(),
                                 );
                             }
@@ -408,7 +405,7 @@ mod tests {
                                 .status(StatusCode::OK)
                                 .header(ACCEPT_RANGES, "bytes")
                                 .header(CONTENT_LENGTH, b.len().to_string())
-                                .body(Full::new(b).map_err(|n| match n {}))
+                                .body(Full::new(b))
                                 .unwrap())
                         }
                     });

@@ -1,5 +1,5 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -819,7 +819,7 @@ async fn run_single_stream_download(
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use http_body_util::{BodyExt, Full};
+    use http_body_util::Full;
     use hyper::body::Incoming;
     use hyper::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
     use hyper::server::conn::http1;
@@ -844,13 +844,10 @@ mod tests {
                         let payload = Arc::clone(&payload);
                         async move {
                             if fail {
-                                return Ok::<_, Infallible>(
+                                return Ok::<Response<Full<Bytes>>, Infallible>(
                                     Response::builder()
                                         .status(StatusCode::SERVICE_UNAVAILABLE)
-                                        .body(
-                                            Full::new(Bytes::from_static(b"down"))
-                                                .map_err(|n| match n {}),
-                                        )
+                                        .body(Full::new(Bytes::from_static(b"down")))
                                         .unwrap(),
                                 );
                             }
@@ -880,7 +877,7 @@ mod tests {
                                                 CONTENT_RANGE,
                                                 format!("bytes {s}-{e}/{total}"),
                                             )
-                                            .body(Full::new(slice).map_err(|n| match n {}))
+                                            .body(Full::new(slice))
                                             .unwrap());
                                     }
                                 }
@@ -890,7 +887,7 @@ mod tests {
                                 .status(StatusCode::OK)
                                 .header(ACCEPT_RANGES, "bytes")
                                 .header(CONTENT_LENGTH, full.len().to_string())
-                                .body(Full::new(full).map_err(|n| match n {}))
+                                .body(Full::new(full))
                                 .unwrap())
                         }
                     });
