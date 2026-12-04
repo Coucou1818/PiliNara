@@ -1,0 +1,92 @@
+name: Build Windows x64 (Audio Boost + Full libmpv)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'lib/models/common/audio_normalization.dart'
+      - 'lib/pages/setting/models/play_settings.dart'
+      - '.github/workflows/win_x64_audio_boost.yml'
+
+jobs:
+  build-windows-audio-boost:
+    name: Build Windows x64 AudioBoost
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version-file: pubspec.yaml
+
+      - name: Set and Extract version
+        shell: pwsh
+        run: lib/scripts/build.ps1
+
+      - name: Apply Patch
+        shell: pwsh
+        run: lib/scripts/patch.ps1 windows
+
+      - name: Analyze modified audio files
+        run: dart analyze --no-fatal-infos --no-fatal-warnings lib/models/common/audio_normalization.dart lib/pages/setting/models/play_settings.dart
+
+      - name: Build Windows Release
+        run: flutter build windows --release --dart-define-from-file=pili_release.json --no-pub
+
+      - name: Replace libmpv-2.dll with full-filter upstream build
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{
+            'User-Agent'    = 'PiliNara-AudioBoost-CI'
+            'Accept'        = 'application/vnd.github+json'
+            'Authorization' = "Bearer $env:GITHUB_TOKEN"
+          }
+          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest' -Headers $headers
+          $asset = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d+.*\.7z$' } | Select-Object -First 1
+          if (-not $asset) {
+            throw "Could not find mpv-dev-x86_64 asset in shinchiro/mpv-winbuild-cmake latest release"
+          }
+          Write-Host "Using upstream release: $($release.tag_name) -> $($asset.name)"
+          New-Item -ItemType Directory -Force -Path mpv_full | Out-Null
+          $archivePath = "mpv_full/$($asset.name)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archivePath -UseBasicParsing
+          & 7z x $archivePath -ompv_full/extracted -y
+          if ($LASTEXITCODE -ne 0) { throw "7z extraction failed: $LASTEXITCODE" }
+          $newDll = Get-ChildItem -Path mpv_full/extracted -Filter 'libmpv-2.dll' -Recurse | Select-Object -First 1
+          if (-not $newDll) { throw "libmpv-2.dll not found in extracted archive" }
+          Write-Host "Extracted libmpv-2.dll: $($newDll.FullName) ($($newDll.Length) bytes)"
+          $dllText = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($newDll.FullName))
+          foreach ($f in @('alimiter', 'dynaudnorm', 'loudnorm', 'equalizer')) {
+            if (-not $dllText.Contains($f)) {
+              throw "Missing required FFmpeg audio filter in libmpv-2.dll: $f"
+            }
+            Write-Host "Verified filter present: $f"
+          }
+          $targetDll = "build/windows/x64/runner/Release/libmpv-2.dll"
+          if (-not (Test-Path $targetDll)) { throw "Target DLL not found: $targetDll" }
+          Copy-Item -Path $newDll.FullName -Destination $targetDll -Force
+          Write-Host "Replaced $targetDll successfully"
+
+      - name: Prepare Portable Archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path Release/PiliNara-Win | Out-Null
+          Copy-Item -Path "build/windows/x64/runner/Release/*" -Destination "Release/PiliNara-Win/" -Recurse -Force
+          Compress-Archive -Path "Release/PiliNara-Win" -DestinationPath "PiliNara_windows_${{ env.version }}_x64_AudioBoost_portable.zip" -Force
+
+      - name: Upload Windows Portable Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          name: PiliNara-Windows-x64-AudioBoost-portable
+          path: PiliNara_windows_*_x64_AudioBoost_portable.zip
