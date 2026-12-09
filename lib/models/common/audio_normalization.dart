@@ -10,7 +10,6 @@ enum AudioNormalization {
   // ref https://github.com/KRTirtho/spotube/commit/da10ab2e291d4ba4d3082b9a6ae535639fb8f1b7
   dynaudnorm('预设 dynaudnorm', 'dynaudnorm=g=5:f=250:r=0.9:p=0.5'),
   loudnorm('预设 loudnorm', 'loudnorm=I=-16:LRA=11:TP=-1.5'),
-  dynaudnormBoost('动态响度增强（推荐）', 'dynaudnorm=f=150:g=7:p=0.9:m=15:s=12'),
   custom('自定义参数'),
   ;
 
@@ -22,7 +21,6 @@ enum AudioNormalization {
     '0' => disable.title,
     '1' => dynaudnorm.title,
     '2' => loudnorm.title,
-    '4' => dynaudnormBoost.title,
     _ => config,
   };
 
@@ -30,7 +28,6 @@ enum AudioNormalization {
     '0' => disable.param,
     '1' => dynaudnorm.param,
     '2' => loudnorm.param,
-    '4' => dynaudnormBoost.param,
     _ => config,
   };
 
@@ -62,8 +59,7 @@ enum AudioNormalization {
 mixin AudioNormalizationMixin {
   late final _audioNormalization = Pref.audioNormalization;
   late final enableAudioNormalization =
-      (Platform.isAndroid || Platform.isWindows || Platform.isLinux) &&
-      _audioNormalization != '0';
+      Platform.isAndroid && _audioNormalization != '0';
   late final _param = AudioNormalization.getParamFromConfig(
     _audioNormalization,
   );
@@ -98,6 +94,10 @@ mixin AudioNormalizationMixin {
   /// alimiter 自身的 level_in 放大、再限幅在 0dBFS 以内。增益按 mpv 原来的
   /// 三次方曲线换算，听感响度与旧版一致，只是不再破音。
   ///
+  /// 只用 alimiter 是因为 Android 版 media_kit 自带的 libmpv 只编进了
+  /// alimiter / aresample / equalizer / dynaudnorm / loudnorm 几个音频滤镜，
+  /// 没有 libavfilter 的 volume 滤镜，用它会导致整条音频链初始化失败（静音）。
+  ///
   /// mpv 的 af 链作用在 lavfi-complex（音频归一化）之后、实际输出之前
   /// （见 mpv 手册 --lavfi-complex 一节），两层互不冲突。
   ///
@@ -127,12 +127,11 @@ mixin AudioNormalizationMixin {
   /// [volume] > 1.0 时返回防削波的增益滤镜串，否则返回 null。
   ///
   /// level=0 关闭 alimiter 的自动电平（不做归一化），limit=1 即 0dBFS。
-  /// FFmpeg alimiter 的 level_in 最大值为 64（约 +36dB）。
   static String? _boostAf(double volume) {
     if (volume <= 1.0) return null;
     // mpv 的音量是三次方曲线：gain = v^3
     final db = (60 * math.log(volume) / math.ln10 * 2).round() / 2;
-    final gain = math.min(math.pow(10, db / 20).toDouble(), 64.0);
+    final gain = math.pow(10, db / 20).toDouble();
     return 'alimiter=level_in=${gain.toStringAsFixed(3)}:limit=1:level=0';
   }
 }
