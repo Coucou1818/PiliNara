@@ -44,7 +44,7 @@ List<SettingsModel> get playSettings => [
       title: '倾斜角度阈值',
       getSubtitle: () => '当前:「${Pref.angleDegrees}°」',
     ),
-  if (kDebugMode || Platform.isAndroid || Platform.isWindows || Platform.isLinux)
+  if (kDebugMode || Platform.isAndroid)
     NormalModel(
       title: '音量均衡',
       leading: const Icon(Icons.multitrack_audio),
@@ -630,7 +630,7 @@ Future<void> _showMaxVolumeDialog(
 }
 
 const kMinVolume = 100.0;
-const kMaxVolume = 400.0;
+const kMaxVolume = 300.0;
 
 Future<void> showVolumeDialog(
   BuildContext context, {
@@ -644,7 +644,7 @@ Future<void> showVolumeDialog(
       title: title,
       min: kMinVolume,
       max: kMaxVolume,
-      divisions: 60,
+      divisions: 40,
       precise: 0,
       value: value,
       suffix: '%',
@@ -692,7 +692,6 @@ Future<void> audioNormalization(
           : Pref.audioNormalization;
       Set<String> values = {
         '0',
-        '4',
         '1',
         if (!fallback) '2',
         audioNormalization,
@@ -708,7 +707,6 @@ Future<void> audioNormalization(
                 e,
                 switch (e) {
                   '0' => AudioNormalization.disable.title,
-                  '4' => AudioNormalization.dynaudnormBoost.title,
                   '1' => AudioNormalization.dynaudnorm.title,
                   '2' => AudioNormalization.loudnorm.title,
                   '3' => AudioNormalization.custom.title,
