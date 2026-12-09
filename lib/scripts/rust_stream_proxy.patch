@@ -1,7 +1,7 @@
 diff --git a/lib/utils/storage_key.dart b/lib/utils/storage_key.dart
 --- a/lib/utils/storage_key.dart
 +++ b/lib/utils/storage_key.dart
-@@ -351,7 +351,12 @@
+@@ -360,7 +360,12 @@
        remarkReplaceName = 'remarkReplaceName',
        appFont = 'appFont',
        customAppFont = 'customAppFont',
@@ -15,7 +15,7 @@ diff --git a/lib/utils/storage_key.dart b/lib/utils/storage_key.dart
  }
  
  abstract final class LocalCacheKey {
-@@ -372,7 +377,8 @@
+@@ -381,7 +386,8 @@
        remarkMids = 'remarkMids',
        cdnNodeList = 'cdnNodeList',
        cdnNodeListTime = 'cdnNodeListTime',
@@ -28,10 +28,10 @@ diff --git a/lib/utils/storage_key.dart b/lib/utils/storage_key.dart
 diff --git a/lib/utils/storage_pref.dart b/lib/utils/storage_pref.dart
 --- a/lib/utils/storage_pref.dart
 +++ b/lib/utils/storage_pref.dart
-@@ -1837,4 +1837,19 @@
+@@ -1900,4 +1900,19 @@
  
-   static bool get cachePlayInfo =>
-       _setting.get(SettingBoxKey.cachePlayInfo, defaultValue: true);
+   static bool get autoWearMedal =>
+       _setting.get(SettingBoxKey.autoWearMedal, defaultValue: false);
 +
 +  static bool get enableRustStreamProxy =>
 +      _setting.get(SettingBoxKey.enableRustStreamProxy, defaultValue: true);
@@ -89,7 +89,7 @@ diff --git a/lib/utils/video_utils.dart b/lib/utils/video_utils.dart
 diff --git a/lib/plugin/pl_player/controller.dart b/lib/plugin/pl_player/controller.dart
 --- a/lib/plugin/pl_player/controller.dart
 +++ b/lib/plugin/pl_player/controller.dart
-@@ -31,6 +31,7 @@
+@@ -32,6 +32,7 @@
  import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
  import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
  import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
@@ -97,7 +97,7 @@ diff --git a/lib/plugin/pl_player/controller.dart b/lib/plugin/pl_player/control
  import 'package:PiliPlus/services/live_pip_overlay_service.dart';
  import 'package:PiliPlus/services/pip_overlay_service.dart';
  import 'package:PiliPlus/services/service_locator.dart';
-@@ -1286,7 +1287,22 @@
+@@ -1328,7 +1329,22 @@
      };
  
      String video = dataSource.videoSource;
@@ -225,30 +225,30 @@ diff --git a/lib/pages/setting/models/video_settings.dart b/lib/pages/setting/mo
 diff --git a/lib/http/download.dart b/lib/http/download.dart
 --- a/lib/http/download.dart
 +++ b/lib/http/download.dart
-@@ -70,6 +70,7 @@
+@@ -73,6 +73,7 @@
          final Type2File videoFile = Type2File(
            id: videoDash.id,
            baseUrl: videoUrl,
 +          backupUrl: videoDash.playUrls.where((u) => u != videoUrl).toList(),
-           bandwidth: videoDash.bandWidth!,
-           codecid: videoDash.codecid!,
+           bandwidth: videoDash.bandWidth ?? 0,
+           codecid: videoDash.codecid ?? 0,
            size: 0,
-@@ -97,6 +98,7 @@
+@@ -100,6 +101,7 @@
              Type2File(
                id: audioDash.id,
                baseUrl: audioUrl,
 +              backupUrl: audioDash.playUrls.where((u) => u != audioUrl).toList(),
-               bandwidth: audioDash.bandWidth!,
-               codecid: audioDash.codecid!,
+               bandwidth: audioDash.bandWidth ?? 0,
+               codecid: audioDash.codecid ?? 0,
                size: 0,
-@@ -124,7 +126,7 @@
+@@ -127,7 +129,7 @@
          final first = response.durl!.first;
          final List<Type1Segment> segmentList = [
            Type1Segment(
 -            backupUrls: [],
 +            backupUrls: first.playUrls.toList(),
-             bytes: first.size!,
-             duration: first.length!,
+             bytes: first.size ?? 0,
+             duration: first.length ?? 0,
              md5: '',
 diff --git a/lib/services/download/download_manager.dart b/lib/services/download/download_manager.dart
 --- a/lib/services/download/download_manager.dart
@@ -400,7 +400,7 @@ diff --git a/lib/services/download/download_service.dart b/lib/services/download
  import 'package:PiliPlus/services/download/download_manager.dart';
  import 'package:PiliPlus/utils/accounts.dart';
  import 'package:PiliPlus/utils/cache_manager.dart';
-@@ -728,6 +729,8 @@
+@@ -822,6 +823,8 @@
            final first = mediaFileInfo.segmentList.first;
            _downloadManager = DownloadManager(
              url: first.url,
@@ -409,7 +409,7 @@ diff --git a/lib/services/download/download_service.dart b/lib/services/download
              path: path.join(videoDir.path, PathUtils.videoNameType1),
              onReceiveProgress: _onReceive,
              onDone: _onDone,
-@@ -736,6 +739,8 @@
+@@ -830,6 +833,8 @@
          case Type2 mediaFileInfo:
            _downloadManager = DownloadManager(
              url: mediaFileInfo.video.first.baseUrl,
@@ -418,7 +418,7 @@ diff --git a/lib/services/download/download_service.dart b/lib/services/download
              path: path.join(videoDir.path, PathUtils.videoNameType2),
              onReceiveProgress: _onReceive,
              onDone: _onDone,
-@@ -744,6 +749,8 @@
+@@ -838,6 +843,8 @@
            if (audio != null && audio.isNotEmpty) {
              _audioDownloadManager = DownloadManager(
                url: audio.first.baseUrl,
@@ -427,7 +427,7 @@ diff --git a/lib/services/download/download_service.dart b/lib/services/download
                path: path.join(videoDir.path, PathUtils.audioNameType2),
                onReceiveProgress: null,
                onDone: _onAudioDone,
-@@ -922,8 +929,13 @@
+@@ -1016,8 +1023,13 @@
      }
    }
  
@@ -443,7 +443,7 @@ diff --git a/lib/services/download/download_service.dart b/lib/services/download
  
    static Future<String> exportEntry(
      BiliDownloadEntryInfo entry,
-@@ -931,6 +943,32 @@
+@@ -1025,6 +1037,32 @@
    ) async {
      final srcDir = Directory(entry.entryDirPath);
      if (!srcDir.existsSync()) throw '缓存目录不存在';
@@ -527,17 +527,15 @@ diff --git a/lib/pages/download/detail/view.dart b/lib/pages/download/detail/vie
 diff --git a/lib/pages/download/detail/widgets/item.dart b/lib/pages/download/detail/widgets/item.dart
 --- a/lib/pages/download/detail/widgets/item.dart
 +++ b/lib/pages/download/detail/widgets/item.dart
-@@ -528,10 +528,13 @@
+@@ -531,10 +531,13 @@
                      ),
                      onTap: () => Get.toNamed('/member?mid=$mid'),
                    ),
 -                if (canDel && Platform.isAndroid)
--                  CustomPopupMenuItem<void>(
--                    height: 38,
--                    child: const Text('导出', style: TextStyle(fontSize: 13)),
 +                if (canDel && (Platform.isAndroid || Platform.isWindows))
-+                  CustomPopupMenuItem<void>(
-+                    height: 38,
+                   CustomPopupMenuItem<void>(
+                     height: 38,
+-                    child: const Text('导出', style: TextStyle(fontSize: 13)),
 +                    child: Text(
 +                      Platform.isWindows ? '导出 MP4' : '导出',
 +                      style: const TextStyle(fontSize: 13),
@@ -640,20 +638,62 @@ diff --git a/lib/utils/danmaku_merge/worker_client.dart b/lib/utils/danmaku_merg
 diff --git a/lib/utils/danmaku_density_trend.dart b/lib/utils/danmaku_density_trend.dart
 --- a/lib/utils/danmaku_density_trend.dart
 +++ b/lib/utils/danmaku_density_trend.dart
-@@ -3,6 +3,8 @@
+@@ -5,6 +5,8 @@
  import 'package:PiliPlus/grpc/bilibili/community/service/dm/v1.pb.dart';
  import 'package:PiliPlus/grpc/dm.dart';
  import 'package:PiliPlus/http/loading_state.dart';
 +import 'package:PiliPlus/rust_core/danmaku_engine.dart';
 +import 'package:PiliPlus/utils/storage_pref.dart';
  import 'package:characters/characters.dart';
- import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
+ import 'package:flutter/foundation.dart' show kDebugMode, debugPrint, compute;
  
-@@ -97,6 +99,14 @@
+@@ -34,9 +36,10 @@
+       if (!file.existsSync()) return null;
+       final bytes = await file.readAsBytes();
+       if (bytes.isEmpty || shouldCancel?.call() == true) return null;
++      final useRust = RustDanmakuEngine.isSupported && Pref.enableRustDanmaku;
+       final trend = await compute(
+         _buildFromBytes,
+-        (bytes: bytes, cid: cid, durationMs: durationMs),
++        (bytes: bytes, cid: cid, durationMs: durationMs, useRust: useRust),
+       );
+       return shouldCancel?.call() == true ? null : trend;
+     } catch (e) {
+@@ -46,11 +49,12 @@
+   }
+ 
+   static Future<List<double>?> _buildFromBytes(
+-    ({Uint8List bytes, int cid, int durationMs}) data,
++    ({Uint8List bytes, int cid, int durationMs, bool useRust}) data,
+   ) => build(
+     cid: data.cid,
+     durationMs: data.durationMs,
+     elems: DmSegMobileReply.fromBuffer(data.bytes).elems,
++    useRust: data.useRust,
+   );
+ 
+   /// 拉取指定分P(cid)的全部分段弹幕，失败或取消返回 null。
+@@ -109,6 +113,7 @@
+     required int durationMs,
+     bool Function()? shouldCancel,
+     List<DanmakuElem>? elems,
++    bool? useRust,
+   }) async {
+     if (durationMs <= 0) return null;
+ 
+@@ -131,6 +136,22 @@
      final validElems = allElems.where(_isDensityElem).toList();
      if (validElems.isEmpty) return null;
  
-+    if (RustDanmakuEngine.isSupported && Pref.enableRustDanmaku) {
++    var enableRust = useRust;
++    if (enableRust == null) {
++      try {
++        enableRust = RustDanmakuEngine.isSupported && Pref.enableRustDanmaku;
++      } catch (_) {
++        enableRust = false;
++      }
++    }
++    if (enableRust) {
 +      final rustCurve = RustDanmakuEngine.computeDensityTrend(
 +        validElems,
 +        durationMs,
@@ -981,3 +1021,98 @@ diff --git a/lib/tcp/live.dart b/lib/tcp/live.dart
      _timer?.cancel();
      _timer = null;
      _eventListeners.clear();
+diff --git a/lib/models/common/audio_normalization.dart b/lib/models/common/audio_normalization.dart
+--- a/lib/models/common/audio_normalization.dart
++++ b/lib/models/common/audio_normalization.dart
+@@ -10,6 +10,7 @@
+   // ref https://github.com/KRTirtho/spotube/commit/da10ab2e291d4ba4d3082b9a6ae535639fb8f1b7
+   dynaudnorm('预设 dynaudnorm', 'dynaudnorm=g=5:f=250:r=0.9:p=0.5'),
+   loudnorm('预设 loudnorm', 'loudnorm=I=-16:LRA=11:TP=-1.5'),
++  dynaudnormBoost('动态响度增强（推荐）', 'dynaudnorm=f=150:g=7:p=0.9:m=15:s=12'),
+   custom('自定义参数'),
+   ;
+ 
+@@ -21,6 +22,7 @@
+     '0' => disable.title,
+     '1' => dynaudnorm.title,
+     '2' => loudnorm.title,
++    '4' => dynaudnormBoost.title,
+     _ => config,
+   };
+ 
+@@ -28,6 +30,7 @@
+     '0' => disable.param,
+     '1' => dynaudnorm.param,
+     '2' => loudnorm.param,
++    '4' => dynaudnormBoost.param,
+     _ => config,
+   };
+ 
+@@ -59,7 +62,8 @@
+ mixin AudioNormalizationMixin {
+   late final _audioNormalization = Pref.audioNormalization;
+   late final enableAudioNormalization =
+-      Platform.isAndroid && _audioNormalization != '0';
++      (Platform.isAndroid || Platform.isWindows || Platform.isLinux) &&
++      _audioNormalization != '0';
+   late final _param = AudioNormalization.getParamFromConfig(
+     _audioNormalization,
+   );
+diff --git a/lib/pages/setting/models/play_settings.dart b/lib/pages/setting/models/play_settings.dart
+--- a/lib/pages/setting/models/play_settings.dart
++++ b/lib/pages/setting/models/play_settings.dart
+@@ -44,7 +44,7 @@
+       title: '倾斜角度阈值',
+       getSubtitle: () => '当前:「${Pref.angleDegrees}°」',
+     ),
+-  if (kDebugMode || Platform.isAndroid)
++  if (kDebugMode || Platform.isAndroid || Platform.isWindows || Platform.isLinux)
+     NormalModel(
+       title: '音量均衡',
+       leading: const Icon(Icons.multitrack_audio),
+@@ -653,7 +653,7 @@
+ }
+ 
+ const kMinVolume = 100.0;
+-const kMaxVolume = 300.0;
++const kMaxVolume = 400.0;
+ 
+ Future<void> showVolumeDialog(
+   BuildContext context, {
+@@ -667,7 +667,7 @@
+       title: title,
+       min: kMinVolume,
+       max: kMaxVolume,
+-      divisions: 40,
++      divisions: 60,
+       precise: 0,
+       value: value,
+       suffix: '%',
+@@ -715,6 +715,7 @@
+           : Pref.audioNormalization;
+       Set<String> values = {
+         '0',
++        '4',
+         '1',
+         if (!fallback) '2',
+         audioNormalization,
+@@ -730,6 +731,7 @@
+                 e,
+                 switch (e) {
+                   '0' => AudioNormalization.disable.title,
++                  '4' => AudioNormalization.dynaudnormBoost.title,
+                   '1' => AudioNormalization.dynaudnorm.title,
+                   '2' => AudioNormalization.loudnorm.title,
+                   '3' => AudioNormalization.custom.title,
+diff --git a/lib/utils/volume_boost.dart b/lib/utils/volume_boost.dart
+--- a/lib/utils/volume_boost.dart
++++ b/lib/utils/volume_boost.dart
+@@ -78,7 +78,7 @@
+     }
+ 
+     // 与原生 volume 一样使用连续的三次方增益，不再为避免重建而按 dB 取整。
+-    final gain = math.pow(volume, 3).toDouble().toStringAsFixed(6);
++    final gain = math.min(math.pow(volume, 3).toDouble(), 64.0).toStringAsFixed(6);
+     if (!_attached) {
+       await player.setVolume(100);
+       final result = await player.commandWithResult([
