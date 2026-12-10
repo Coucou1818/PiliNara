@@ -97,7 +97,15 @@ diff --git a/lib/plugin/pl_player/controller.dart b/lib/plugin/pl_player/control
  import 'package:PiliPlus/services/live_pip_overlay_service.dart';
  import 'package:PiliPlus/services/pip_overlay_service.dart';
  import 'package:PiliPlus/services/service_locator.dart';
-@@ -1328,7 +1329,22 @@
+@@ -1237,6 +1238,7 @@
+     }
+     final opt = {
+       'video-sync': Pref.videoSync,
++      'volume-max': '400',
+       if (Platform.isAndroid) 'ao': Pref.audioOutput,
+     };
+     final autosync = Pref.autosync;
+@@ -1328,7 +1330,22 @@
      };
  
      String video = dataSource.videoSource;
@@ -121,6 +129,14 @@ diff --git a/lib/plugin/pl_player/controller.dart b/lib/plugin/pl_player/control
        if (onlyPlayAudio.value) {
          video = audio;
        } else {
+@@ -1346,6 +1363,7 @@
+     }
+ 
+     assert(!isLive || seekTo == null);
++    await applyAudioNormalization(player, volume);
+     await player.open(
+       Media(
+         video,
 diff --git a/lib/pages/setting/models/video_settings.dart b/lib/pages/setting/models/video_settings.dart
 --- a/lib/pages/setting/models/video_settings.dart
 +++ b/lib/pages/setting/models/video_settings.dart
@@ -1024,7 +1040,18 @@ diff --git a/lib/tcp/live.dart b/lib/tcp/live.dart
 diff --git a/lib/models/common/audio_normalization.dart b/lib/models/common/audio_normalization.dart
 --- a/lib/models/common/audio_normalization.dart
 +++ b/lib/models/common/audio_normalization.dart
-@@ -10,6 +10,7 @@
+@@ -1,8 +1,10 @@
++import 'dart:convert' show utf8;
+ import 'dart:io' show Platform;
+ 
+ import 'package:PiliPlus/models/video/play/url.dart' show Volume;
+ import 'package:PiliPlus/utils/storage_pref.dart';
+ import 'package:PiliPlus/utils/volume_boost.dart';
++import 'package:flutter/foundation.dart' show debugPrint, kDebugMode;
+ import 'package:media_kit/media_kit.dart' show Player;
+ 
+ enum AudioNormalization {
+@@ -10,6 +12,7 @@
    // ref https://github.com/KRTirtho/spotube/commit/da10ab2e291d4ba4d3082b9a6ae535639fb8f1b7
    dynaudnorm('预设 dynaudnorm', 'dynaudnorm=g=5:f=250:r=0.9:p=0.5'),
    loudnorm('预设 loudnorm', 'loudnorm=I=-16:LRA=11:TP=-1.5'),
@@ -1032,7 +1059,7 @@ diff --git a/lib/models/common/audio_normalization.dart b/lib/models/common/audi
    custom('自定义参数'),
    ;
  
-@@ -21,6 +22,7 @@
+@@ -21,6 +24,7 @@
      '0' => disable.title,
      '1' => dynaudnorm.title,
      '2' => loudnorm.title,
@@ -1040,7 +1067,7 @@ diff --git a/lib/models/common/audio_normalization.dart b/lib/models/common/audi
      _ => config,
    };
  
-@@ -28,6 +30,7 @@
+@@ -28,48 +32,93 @@
      '0' => disable.param,
      '1' => dynaudnorm.param,
      '2' => loudnorm.param,
@@ -1048,20 +1075,182 @@ diff --git a/lib/models/common/audio_normalization.dart b/lib/models/common/audi
      _ => config,
    };
  
-@@ -59,7 +62,8 @@
+   static final loudnormRegExp = RegExp('loudnorm=([^,]+)');
++  static final _aidPrefixRegExp = RegExp(r'^\[aid\d+\]\s*');
++  static final _aoSuffixRegExp = RegExp(r'\s*\[ao\]$');
++
++  static String _sanitizeGraph(String raw) {
++    var s = raw.trim();
++    if (s.length >= 2 &&
++        ((s.startsWith('"') && s.endsWith('"')) ||
++            (s.startsWith("'") && s.endsWith("'")))) {
++      s = s.substring(1, s.length - 1).trim();
++    }
++    s = s.replaceFirst(_aidPrefixRegExp, '');
++    s = s.replaceFirst(_aoSuffixRegExp, '');
++    return s.trim();
++  }
+ 
+   static String parse(Volume? volume, String param) {
++    final sanitized = _sanitizeGraph(param);
++    if (sanitized.isEmpty) return '';
++    String result;
+     if (volume != null && volume.isNotEmpty) {
+-      return param.replaceFirstMapped(
++      result = sanitized.replaceFirstMapped(
+         loudnormRegExp,
+-        (i) =>
+-            'loudnorm=${volume.format(
+-              Map.fromEntries(
+-                i.group(1)!.split(':').map((item) {
+-                  final parts = item.split('=');
+-                  return MapEntry(parts[0].toLowerCase(), num.parse(parts[1]));
+-                }),
+-              ),
+-            )}',
++        (i) {
++          final cfg = <String, num>{};
++          for (final item in i.group(1)!.split(':')) {
++            final parts = item.split('=');
++            if (parts.length == 2) {
++              final parsed = num.tryParse(parts[1].trim());
++              if (parsed != null) {
++                cfg[parts[0].trim().toLowerCase()] = parsed;
++              }
++            }
++          }
++          return 'loudnorm=${volume.format(cfg)}';
++        },
+       );
+     } else {
+-      return param.replaceFirst(
+-        loudnormRegExp,
+-        AudioNormalization.getParamFromConfig(Pref.fallbackNormalization),
+-      );
++      final fallbackConfig = Pref.fallbackNormalization;
++      if (fallbackConfig == '0' && (Platform.isWindows || Platform.isLinux)) {
++        // 桌面端完整 FFmpeg 原生支持单遍实时 loudnorm，无服务端参数时不回落为空。
++        result = sanitized;
++      } else {
++        final fallbackParam = _sanitizeGraph(
++          AudioNormalization.getParamFromConfig(fallbackConfig),
++        );
++        result = sanitized.replaceFirst(loudnormRegExp, fallbackParam);
++      }
+     }
++    result = result
++        .split(',')
++        .map((e) => e.trim())
++        .where((e) => e.isNotEmpty)
++        .join(',');
++    return result;
+   }
+ }
+ 
  mixin AudioNormalizationMixin {
-   late final _audioNormalization = Pref.audioNormalization;
-   late final enableAudioNormalization =
+-  late final _audioNormalization = Pref.audioNormalization;
+-  late final enableAudioNormalization =
 -      Platform.isAndroid && _audioNormalization != '0';
+-  late final _param = AudioNormalization.getParamFromConfig(
++  String get _audioNormalization => Pref.audioNormalization;
++  bool get enableAudioNormalization =>
 +      (Platform.isAndroid || Platform.isWindows || Platform.isLinux) &&
 +      _audioNormalization != '0';
-   late final _param = AudioNormalization.getParamFromConfig(
++  String get _param => AudioNormalization.getParamFromConfig(
      _audioNormalization,
    );
+ 
+   static const _kNormalizationKey = 'lavfi-complex';
++  static const _kNormFilterLabel = 'pilinara_norm';
++  static bool get _useAfChain => Platform.isWindows || Platform.isLinux;
++
++  Volume? _lastNormVolume;
++  String? _appliedNormGraph;
++  Player? _normPlayer;
++  Future<void> _normUpdate = Future.value();
+ 
+   Map<String, String>? audioFilterExtras(
+     Volume? volume, {
+     Map<String, String>? map,
+   }) {
++    // 桌面端改由 af 链前置 @pilinara_norm 执行，避免 lavfi-complex 绑定 [aid1]、
++    // 漏掉单流/直播以及无法在播放中热切换的问题。
++    if (_useAfChain) return map;
+     if (!enableAudioNormalization) return map;
+     var audioNormalization = AudioNormalization.parse(volume, _param);
+     if (audioNormalization.isEmpty) return map;
+@@ -81,6 +130,67 @@
+     return {_kNormalizationKey: audioNormalization};
+   }
+ 
++  /// 桌面端通过命名 af 滤镜将音量均衡前置在 VolumeBoost (alimiter) 之前。
++  Future<void>? applyAudioNormalization(
++    Player? player,
++    Volume? volume, {
++    bool force = false,
++  }) {
++    _lastNormVolume = volume;
++    if (!_useAfChain || player == null) return null;
++    final previous = _normUpdate;
++    return _normUpdate = () async {
++      try {
++        await previous;
++      } catch (_) {}
++      try {
++        if (player.disposed) return;
++        final graph = enableAudioNormalization
++            ? AudioNormalization.parse(volume, _param)
++            : '';
++        if (!force &&
++            identical(_normPlayer, player) &&
++            _appliedNormGraph == graph) {
++          return;
++        }
++        await player.commandWithResult(const [
++          'af',
++          'remove',
++          '@$_kNormFilterLabel',
++        ]);
++        if (graph.isNotEmpty) {
++          final byteLen = utf8.encode(graph).length;
++          final rc = await player.commandWithResult([
++            'af',
++            'pre',
++            '@$_kNormFilterLabel:lavfi=graph=%$byteLen%$graph',
++          ]);
++          if (rc >= 0) {
++            _appliedNormGraph = graph;
++            _normPlayer = player;
++          } else {
++            _appliedNormGraph = null;
++            if (kDebugMode) {
++              debugPrint('AudioNormalization: af pre failed ($rc) for $graph');
++            }
++          }
++        } else {
++          _appliedNormGraph = '';
++          _normPlayer = player;
++        }
++      } catch (e) {
++        if (kDebugMode) {
++          debugPrint('AudioNormalization: apply failed: $e');
++        }
++      }
++    }();
++  }
++
++  /// 设置页修改音量均衡后对当前播放器立即热生效，无需重启或重载视频。
++  Future<void>? refreshAudioNormalization(Player? player) {
++    return applyAudioNormalization(player, _lastNormVolume, force: true);
++  }
++
+   /// [volume] 为播放器音量倍数，1.0 即 100%。
+   Future<void>? setVolumeCapped(Player? player, double volume) {
+     if (player == null) return null;
 diff --git a/lib/pages/setting/models/play_settings.dart b/lib/pages/setting/models/play_settings.dart
 --- a/lib/pages/setting/models/play_settings.dart
 +++ b/lib/pages/setting/models/play_settings.dart
-@@ -44,7 +44,7 @@
+@@ -44,17 +44,24 @@
        title: '倾斜角度阈值',
        getSubtitle: () => '当前:「${Pref.angleDegrees}°」',
      ),
@@ -1070,7 +1259,26 @@ diff --git a/lib/pages/setting/models/play_settings.dart b/lib/pages/setting/mod
      NormalModel(
        title: '音量均衡',
        leading: const Icon(Icons.multitrack_audio),
-@@ -653,7 +653,7 @@
+       getSubtitle: () {
++        final config = Pref.audioNormalization;
+         final audioNormalization = AudioNormalization.getTitleFromConfig(
+-          Pref.audioNormalization,
++          config,
+         );
+         String fallback = Pref.fallbackNormalization;
+         if (fallback == '0') {
+-          fallback = '';
++          if ((Platform.isWindows || Platform.isLinux) &&
++              (config == '2' ||
++                  AudioNormalization.loudnormRegExp.hasMatch(config))) {
++            fallback = '，无参数时:「单遍实时 loudnorm」';
++          } else {
++            fallback = '';
++          }
+         } else {
+           fallback =
+               '，无参数时:「${AudioNormalization.getTitleFromConfig(fallback)}」';
+@@ -653,7 +660,7 @@
  }
  
  const kMinVolume = 100.0;
@@ -1079,7 +1287,7 @@ diff --git a/lib/pages/setting/models/play_settings.dart b/lib/pages/setting/mod
  
  Future<void> showVolumeDialog(
    BuildContext context, {
-@@ -667,7 +667,7 @@
+@@ -667,7 +674,7 @@
        title: title,
        min: kMinVolume,
        max: kMaxVolume,
@@ -1088,7 +1296,7 @@ diff --git a/lib/pages/setting/models/play_settings.dart b/lib/pages/setting/mod
        precise: 0,
        value: value,
        suffix: '%',
-@@ -715,6 +715,7 @@
+@@ -715,6 +722,7 @@
            : Pref.audioNormalization;
        Set<String> values = {
          '0',
@@ -1096,23 +1304,162 @@ diff --git a/lib/pages/setting/models/play_settings.dart b/lib/pages/setting/mod
          '1',
          if (!fallback) '2',
          audioNormalization,
-@@ -730,6 +731,7 @@
+@@ -729,7 +737,10 @@
+               (e) => (
                  e,
                  switch (e) {
-                   '0' => AudioNormalization.disable.title,
+-                  '0' => AudioNormalization.disable.title,
++                  '0' => fallback && (Platform.isWindows || Platform.isLinux)
++                      ? '单遍实时 loudnorm（默认）'
++                      : AudioNormalization.disable.title,
 +                  '4' => AudioNormalization.dynaudnormBoost.title,
                    '1' => AudioNormalization.dynaudnorm.title,
                    '2' => AudioNormalization.loudnorm.title,
                    '3' => AudioNormalization.custom.title,
+@@ -752,7 +763,11 @@
+             mainAxisSize: MainAxisSize.min,
+             spacing: 16,
+             children: [
+-              const Text('等同于 --lavfi-complex="[aid1] 参数 [ao]"'),
++              Text(
++                Platform.isWindows || Platform.isLinux
++                    ? '填写 FFmpeg 音频滤镜参数（如 dynaudnorm=f=150:g=7:p=0.9:m=15:s=12）'
++                    : '等同于 --lavfi-complex="[aid1] 参数 [ao]"',
++              ),
+               TextField(
+                 autofocus: true,
+                 onChanged: (value) => param = value,
+@@ -771,6 +786,10 @@
+               onPressed: () {
+                 Get.back();
+                 GStorage.setting.put(key, param);
++                final ctr = PlPlayerController.instance;
++                if (ctr != null) {
++                  ctr.refreshAudioNormalization(ctr.videoPlayerController);
++                }
+                 if (!fallback &&
+                     AudioNormalization.loudnormRegExp.hasMatch(param)) {
+                   audioNormalization(context, setState, fallback: true);
+@@ -784,6 +803,10 @@
+       );
+     } else {
+       GStorage.setting.put(key, res);
++      final ctr = PlPlayerController.instance;
++      if (ctr != null) {
++        ctr.refreshAudioNormalization(ctr.videoPlayerController);
++      }
+       if (res == '2') {
+         audioNormalization(context, setState, fallback: true);
+       }
 diff --git a/lib/utils/volume_boost.dart b/lib/utils/volume_boost.dart
 --- a/lib/utils/volume_boost.dart
 +++ b/lib/utils/volume_boost.dart
-@@ -78,7 +78,7 @@
+@@ -77,8 +77,8 @@
+       return;
      }
  
-     // 与原生 volume 一样使用连续的三次方增益，不再为避免重建而按 dB 取整。
+-    // 与原生 volume 一样使用连续的三次方增益，不再为避免重建而按 dB 取整。
 -    final gain = math.pow(volume, 3).toDouble().toStringAsFixed(6);
++    // 与原生 volume 一样使用连续的三次方增益，FFmpeg alimiter 的 level_in 上限为 64。
 +    final gain = math.min(math.pow(volume, 3).toDouble(), 64.0).toStringAsFixed(6);
      if (!_attached) {
        await player.setVolume(100);
        final result = await player.commandWithResult([
+@@ -94,10 +94,26 @@
+       return;
+     }
+ 
++    // 必须显式指定 target='alimiter'，否则 libmpv 默认向 lavfi 图内全部节点（含
++    // auto_aresample）广播并返回 -12，导致每次开播/seek 意外触发 _fallback。
+     final result = await player.commandWithResult([
+-      'af-command', _label, 'level_in', gain,
++      'af-command', _label, 'level_in', gain, 'alimiter',
+     ]);
+-    if (result < 0) await _fallback(volume);
++    if (result < 0) {
++      // 播放器处于空闲/切源过渡期音频链尚未就绪，使用 remove+add 重挂而不回落。
++      await _removeFilter();
++      await player.setVolume(100);
++      final retry = await player.commandWithResult([
++        'af',
++        'add',
++        '@$_label:lavfi=[alimiter=level_in=$gain:limit=1:level=0]',
++      ]);
++      if (retry < 0) {
++        await _fallback(volume);
++        return;
++      }
++      _attached = true;
++    }
+   }
+ 
+   Future<void> _fallback(double volume) async {
+@@ -110,10 +126,10 @@
+   Future<void> _removeFilter() async {
+     if (!_attached) return;
+     final result = await player.commandWithResult(['af', 'remove', '@$_label']);
++    _attached = false;
+     if (result < 0) {
+-      throw StateError('Failed to remove volume boost filter ($result)');
++      debugPrint('VolumeBoost: remove filter returned $result');
+     }
+-    _attached = false;
+   }
+ 
+   bool? _hasAlimiter() {
+diff --git a/lib/models/video/play/url.dart b/lib/models/video/play/url.dart
+--- a/lib/models/video/play/url.dart
++++ b/lib/models/video/play/url.dart
+@@ -431,24 +431,29 @@
+   }
+ 
+   String format(Map<String, num> config) {
+-    final lra = max(config['lra'] ?? 11, measuredLra);
++    final lra = max(config['lra'] ?? 11, measuredLra).clamp(1.0, 50.0);
+     num i = config['i'] ?? targetI;
+     final tp = min(
+       config['tp'] ?? targetTp,
+       measuredTp,
+     ).clamp(minTpValue, maxTpValue);
+-    final offset = config['offset'] ?? targetOffset;
++    final offset = (config['offset'] ?? targetOffset).clamp(-99.0, 99.0);
+     num measuredI = this.measuredI;
+     if (measuredI > 0) {
+       i -= measuredI;
+       measuredI = 0;
+     }
++    i = i.clamp(-70.0, -5.0);
++    measuredI = measuredI.clamp(-99.0, 0.0);
++    final safeMeasuredLra = measuredLra.clamp(0.0, 99.0);
++    final safeMeasuredTp = measuredTp.clamp(-99.0, 99.0);
+     num measuredThreshold = this.measuredThreshold;
+     if (measuredThreshold > 0) {
+       measuredThreshold = 0;
+     }
+-
+-    return 'LRA=$lra:I=$i:TP=$tp:offset=$offset:linear=true:measured_I=$measuredI:measured_LRA=$measuredLra:measured_TP=$measuredTp:measured_thresh=$measuredThreshold';
++    measuredThreshold = measuredThreshold.clamp(-99.0, 0.0);
++
++    return 'LRA=$lra:I=$i:TP=$tp:offset=$offset:linear=true:measured_I=$measuredI:measured_LRA=$safeMeasuredLra:measured_TP=$safeMeasuredTp:measured_thresh=$measuredThreshold';
+   }
+ 
+   bool get isNotEmpty =>
+diff --git a/lib/pages/audio/controller.dart b/lib/pages/audio/controller.dart
+--- a/lib/pages/audio/controller.dart
++++ b/lib/pages/audio/controller.dart
+@@ -388,6 +388,7 @@
+       // mpv cannot clear referer option
+       headers: {'Referer': ?referer},
+     );
++    await applyAudioNormalization(player, volume);
+     await player!.open(
+       Media(url, start: _start, extras: audioFilterExtras(volume)),
+       play: false,
+@@ -415,6 +416,7 @@
+     player = await Player.create(
+       configuration: PlayerConfiguration(
+         options: {
++          'volume-max': '400',
+           if (Platform.isAndroid) 'ao': Pref.audioOutput,
+           ...Pref.initBuffer(),
+         },
