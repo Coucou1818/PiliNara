@@ -50,6 +50,23 @@ jobs:
           Write-Host "Applied rust_stream_proxy.patch cleanly"
 
       - name: Setup flutter
+        id: setup_flutter
+        continue-on-error: true
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version-file: pubspec.yaml
+
+      - name: Clean partial flutter cache on failure
+        if: steps.setup_flutter.outcome == 'failure'
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_TOOL_CACHE -and (Test-Path "$env:RUNNER_TOOL_CACHE/flutter")) {
+            Remove-Item -Path "$env:RUNNER_TOOL_CACHE/flutter" -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Retry Setup flutter
+        if: steps.setup_flutter.outcome == 'failure'
         uses: subosito/flutter-action@v2
         with:
           channel: stable
