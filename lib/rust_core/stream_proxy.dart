@@ -86,7 +86,27 @@ abstract final class RustStreamProxy {
   static const _replaceableHostSuffixes = [
     '.bilivideo.com',
     '.bilivideo.cn',
+    '.acgvideo.com',
+    '.edge.mountaintoys.cn',
   ];
+
+  static bool _canReplaceAsUpos(Uri uri) {
+    if (!uri.path.startsWith('/upgcxcode/')) {
+      return false;
+    }
+    final uparams = uri.queryParameters['uparams'];
+    if (uparams != null && uparams.isNotEmpty) {
+      for (final rawKey in uparams.split(',')) {
+        final key = rawKey.trim();
+        if (key.isEmpty) continue;
+        final value = uri.queryParameters[key];
+        if (value == null || value.isEmpty) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
 
   static bool get isSupported => Platform.isWindows;
 
@@ -184,7 +204,7 @@ abstract final class RustStreamProxy {
       final uri = Uri.tryParse(u);
       if (uri == null) continue;
       final lowerHost = uri.host.toLowerCase();
-      if (uri.path.contains('/upgcxcode/') &&
+      if (_canReplaceAsUpos(uri) &&
           uri.queryParameters['os'] != 'mcdn' &&
           !lowerHost.contains('akamaized') &&
           _replaceableHostSuffixes.any(lowerHost.endsWith)) {
@@ -196,7 +216,9 @@ abstract final class RustStreamProxy {
 
     final merged = List<String>.from(baseUrls);
     for (final host in fastHosts) {
-      final candidate = templateUri.replace(host: host).toString();
+      final candidate = templateUri
+          .replace(scheme: 'https', host: host, port: 443)
+          .toString();
       if (!merged.contains(candidate)) {
         merged.add(candidate);
       }
