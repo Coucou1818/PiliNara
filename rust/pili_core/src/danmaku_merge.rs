@@ -413,6 +413,8 @@ pub struct MergeRequest {
     pub config: MergeConfig,
     pub current: Vec<MergeInputElem>,
     pub next: Vec<MergeInputElem>,
+    #[serde(default)]
+    pub cutoff_progress: Option<i32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -429,6 +431,8 @@ pub struct MergeResponse {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub items: Option<Vec<MergeOutputElem>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tail: Vec<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -582,36 +586,61 @@ fn make_exact_key(c: &Candidate, cross_mode: bool) -> (i32, String) {
 fn remove_cluster_slot(
     config: &MergeConfig,
     cid: usize,
+    current_len: usize,
+    cutoff_progress: Option<i32>,
     clusters: &mut [Option<Cluster>],
     exact_map: &mut HashMap<(i32, String), usize>,
     output: &mut Vec<MergeOutputElem>,
+    tail_indices: &mut Vec<usize>,
 ) {
     if let Some(cluster) = clusters[cid].take() {
-        output.push(build_representative(config, &cluster));
         for peer in &cluster.peers {
             let k = make_exact_key(peer, config.cross_mode);
             if exact_map.get(&k) == Some(&cid) {
                 exact_map.remove(&k);
             }
         }
+        if let Some(cutoff) = cutoff_progress {
+            if cluster.progress() >= cutoff {
+                for peer in &cluster.peers {
+                    if peer.src_idx < current_len {
+                        tail_indices.push(peer.src_idx);
+                    }
+                }
+                return;
+            }
+        }
+        output.push(build_representative(config, &cluster));
     }
 }
 
 fn flush_expired_clusters(
     config: &MergeConfig,
     current_progress: i32,
+    current_len: usize,
+    cutoff_progress: Option<i32>,
     active_flat: &mut VecDeque<usize>,
     active_by_mode: &mut HashMap<i32, VecDeque<usize>>,
     clusters: &mut [Option<Cluster>],
     exact_map: &mut HashMap<(i32, String), usize>,
     output: &mut Vec<MergeOutputElem>,
+    tail_indices: &mut Vec<usize>,
 ) {
     if config.cross_mode {
         while let Some(&cid) = active_flat.front() {
             if let Some(ref cl) = clusters[cid] {
                 if current_progress - cl.progress() > config.window_ms {
                     active_flat.pop_front();
-                    remove_cluster_slot(config, cid, clusters, exact_map, output);
+                    remove_cluster_slot(
+                        config,
+                        cid,
+                        current_len,
+                        cutoff_progress,
+                        clusters,
+                        exact_map,
+                        output,
+                        tail_indices,
+                    );
                     continue;
                 }
             } else {
@@ -626,7 +655,16 @@ fn flush_expired_clusters(
                 if let Some(ref cl) = clusters[cid] {
                     if current_progress - cl.progress() > config.window_ms {
                         q.pop_front();
-                        remove_cluster_slot(config, cid, clusters, exact_map, output);
+                        remove_cluster_slot(
+                            config,
+                            cid,
+                            current_len,
+                            cutoff_progress,
+                            clusters,
+                            exact_map,
+                            output,
+                            tail_indices,
+                        );
                         continue;
                     }
                 } else {
@@ -655,6 +693,7 @@ pub fn merge_segment(req: MergeRequest) -> MergeResponse {
         return MergeResponse {
             ok: true,
             items: Some(items),
+            tail: Vec::new(),
             error: None,
         };
     }
@@ -663,12 +702,14 @@ pub fn merge_segment(req: MergeRequest) -> MergeResponse {
     let mut prepared_cache: HashMap<String, Arc<PreparedText>> = HashMap::new();
 
     let current_len = req.current.len();
+    let cutoff_progress = req.cutoff_progress;
     let mut current = req.current;
     current.sort_by_key(|e| e.p);
     let mut next = req.next;
     next.sort_by_key(|e| e.p);
 
     let mut output: Vec<MergeOutputElem> = Vec::with_capacity(current.len());
+    let mut tail_indices: Vec<usize> = Vec::new();
     let mut clusters: Vec<Option<Cluster>> = Vec::with_capacity(current.len());
     let mut active_flat: VecDeque<usize> = VecDeque::new();
     let mut active_by_mode: HashMap<i32, VecDeque<usize>> = HashMap::new();
@@ -678,11 +719,14 @@ pub fn merge_segment(req: MergeRequest) -> MergeResponse {
         flush_expired_clusters(
             config,
             elem.p,
+            current_len,
+            cutoff_progress,
             &mut active_flat,
             &mut active_by_mode,
             &mut clusters,
             &mut exact_map,
             &mut output,
+            &mut tail_indices,
         );
         if !is_mergeable(config, &elem) {
             output.push(MergeOutputElem {
@@ -752,11 +796,14 @@ pub fn merge_segment(req: MergeRequest) -> MergeResponse {
         flush_expired_clusters(
             config,
             elem.p,
+            current_len,
+            cutoff_progress,
             &mut active_flat,
             &mut active_by_mode,
             &mut clusters,
             &mut exact_map,
             &mut output,
+            &mut tail_indices,
         );
         if !is_mergeable(config, &elem) {
             continue;
@@ -806,12 +853,30 @@ pub fn merge_segment(req: MergeRequest) -> MergeResponse {
 
     if config.cross_mode {
         while let Some(cid) = active_flat.pop_front() {
-            remove_cluster_slot(config, cid, &mut clusters, &mut exact_map, &mut output);
+            remove_cluster_slot(
+                config,
+                cid,
+                current_len,
+                cutoff_progress,
+                &mut clusters,
+                &mut exact_map,
+                &mut output,
+                &mut tail_indices,
+            );
         }
     } else {
         for q in active_by_mode.values_mut() {
             while let Some(cid) = q.pop_front() {
-                remove_cluster_slot(config, cid, &mut clusters, &mut exact_map, &mut output);
+                remove_cluster_slot(
+                    config,
+                    cid,
+                    current_len,
+                    cutoff_progress,
+                    &mut clusters,
+                    &mut exact_map,
+                    &mut output,
+                    &mut tail_indices,
+                );
             }
         }
     }
@@ -820,6 +885,7 @@ pub fn merge_segment(req: MergeRequest) -> MergeResponse {
     MergeResponse {
         ok: true,
         items: Some(output),
+        tail: tail_indices,
         error: None,
     }
 }
@@ -850,6 +916,7 @@ pub fn submit_merge_async(rt: &tokio::runtime::Runtime, req_json: String) -> u64
             Err(e) => MergeResponse {
                 ok: false,
                 items: None,
+                tail: Vec::new(),
                 error: Some(format!("invalid merge request JSON: {e}")),
             },
         };
@@ -1030,6 +1097,7 @@ mod tests {
                 s: false,
                 c: "哈哈哈".into(),
             }],
+            cutoff_progress: None,
         };
 
         let resp = merge_segment(req);
@@ -1040,6 +1108,40 @@ mod tests {
         assert_eq!(items[1].n, 2);
         assert_eq!(items[2].src, 4);
         assert_eq!(items[2].n, 1);
+        assert!(resp.tail.is_empty());
+    }
+
+    #[test]
+    fn test_cutoff_deferred_tail() {
+        let req = MergeRequest {
+            config: MergeConfig {
+                enabled: true,
+                window_ms: 20_000,
+                max_distance: 2,
+                max_cosine: 45,
+                representative_percent: 20,
+                use_pinyin: false,
+                cross_mode: false,
+                skip_subtitle: true,
+                skip_advanced: true,
+                skip_bottom: false,
+            },
+            current: vec![
+                MergeInputElem { i: 0, p: 10_000, m: 1, pl: 0, s: false, c: "前排".into() },
+                MergeInputElem { i: 1, p: 345_000, m: 1, pl: 0, s: false, c: "尾巴".into() },
+                MergeInputElem { i: 2, p: 350_000, m: 1, pl: 0, s: false, c: "尾巴!".into() },
+                MergeInputElem { i: 3, p: 355_000, m: 1, pl: 0, s: true, c: "我的弹幕".into() },
+            ],
+            next: Vec::new(),
+            cutoff_progress: Some(340_000),
+        };
+        let resp = merge_segment(req);
+        assert!(resp.ok);
+        let items = resp.items.unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].src, 0);
+        assert_eq!(items[1].src, 3);
+        assert_eq!(resp.tail, vec![1, 2]);
     }
 
     #[test]

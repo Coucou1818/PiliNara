@@ -223,13 +223,33 @@ abstract final class RustDanmakuEngine {
     required List<DanmakuElem> nextSegmentPrefix,
     required Future<String> Function(String path) dictionaryLoader,
   }) async {
+    final res = await mergeSegmentWithCutoffAsync(
+      config: config,
+      currentSegment: currentSegment,
+      nextSegmentPrefix: nextSegmentPrefix,
+      dictionaryLoader: dictionaryLoader,
+    );
+    return res?.merged;
+  }
+
+  /// Two-phase variant supporting [cutoffProgress] (PiliNara 2.2.2+):
+  /// clusters whose root progress >= [cutoffProgress] are deferred into
+  /// `deferredTail` for boundary re-merging once the next segment arrives.
+  static Future<({List<DanmakuElem> merged, List<DanmakuElem> deferredTail})?>
+  mergeSegmentWithCutoffAsync({
+    required DanmakuMergeConfig config,
+    required List<DanmakuElem> currentSegment,
+    required List<DanmakuElem> nextSegmentPrefix,
+    int? cutoffProgress,
+    required Future<String> Function(String path) dictionaryLoader,
+  }) async {
     if (!config.enabled || currentSegment.isEmpty) {
-      return currentSegment;
+      return (merged: currentSegment, deferredTail: const <DanmakuElem>[]);
     }
     if (!_ensureBound() || _mergeSubmit == null || _mergePoll == null) {
       return null;
     }
-    if (config.usePinyin && !_pinyinLoaded) {
+    if (config.usePinyin && config.maxDistance > 0 && !_pinyinLoaded) {
       await ensurePinyinLoaded(dictionaryLoader);
     }
 
@@ -246,6 +266,7 @@ abstract final class RustDanmakuEngine {
         'skip_advanced': config.skipAdvanced,
         'skip_bottom': config.skipBottom,
       },
+      if (cutoffProgress != null) 'cutoff_progress': cutoffProgress,
       'current': [
         for (var i = 0; i < currentSegment.length; i++)
           <String, dynamic>{
@@ -318,11 +339,20 @@ abstract final class RustDanmakuEngine {
           output.add(rep);
         }
       }
-      return output;
+
+      final rawTail = decoded['tail'] as List<dynamic>?;
+      final deferredTail = rawTail == null || rawTail.isEmpty
+          ? const <DanmakuElem>[]
+          : [
+              for (final idx in rawTail)
+                if ((idx as num).toInt() >= 0 && idx.toInt() < curLen)
+                  currentSegment[idx.toInt()],
+            ];
+      return (merged: output, deferredTail: deferredTail);
     } catch (e) {
       _mergeCancel?.call(jobId);
       if (kDebugMode) {
-        debugPrint('[RustDanmakuEngine] mergeSegmentAsync failed: $e');
+        debugPrint('[RustDanmakuEngine] mergeSegmentWithCutoffAsync failed: $e');
       }
       return null;
     }

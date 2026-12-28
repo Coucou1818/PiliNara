@@ -232,6 +232,7 @@ pub unsafe extern "C" fn pili_core_danmaku_merge(req_json: *const c_char) -> *mu
         Err(e) => danmaku_merge::MergeResponse {
             ok: false,
             items: None,
+            tail: Vec::new(),
             error: Some(format!("json parse error: {e}")),
         },
     };

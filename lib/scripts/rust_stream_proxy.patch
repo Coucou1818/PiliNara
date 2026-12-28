@@ -1,7 +1,7 @@
 diff --git a/lib/utils/storage_key.dart b/lib/utils/storage_key.dart
 --- a/lib/utils/storage_key.dart
 +++ b/lib/utils/storage_key.dart
-@@ -360,7 +360,12 @@
+@@ -362,7 +362,12 @@
        remarkReplaceName = 'remarkReplaceName',
        appFont = 'appFont',
        customAppFont = 'customAppFont',
@@ -15,12 +15,12 @@ diff --git a/lib/utils/storage_key.dart b/lib/utils/storage_key.dart
  }
  
  abstract final class LocalCacheKey {
-@@ -381,7 +386,8 @@
-       remarkMids = 'remarkMids',
-       cdnNodeList = 'cdnNodeList',
+@@ -385,7 +390,8 @@
        cdnNodeListTime = 'cdnNodeListTime',
--      cdnNodeRegion = 'cdnNodeRegion';
-+      cdnNodeRegion = 'cdnNodeRegion',
+       cdnNodeRegion = 'cdnNodeRegion',
+       sponsorBlockServerList = 'sponsorBlockServerList',
+-      sponsorBlockServerListTime = 'sponsorBlockServerListTime';
++      sponsorBlockServerListTime = 'sponsorBlockServerListTime',
 +      rustFastCdnHosts = 'rustFastCdnHosts';
  }
  
@@ -28,7 +28,7 @@ diff --git a/lib/utils/storage_key.dart b/lib/utils/storage_key.dart
 diff --git a/lib/utils/storage_pref.dart b/lib/utils/storage_pref.dart
 --- a/lib/utils/storage_pref.dart
 +++ b/lib/utils/storage_pref.dart
-@@ -1900,4 +1900,19 @@
+@@ -1935,4 +1935,19 @@
  
    static bool get autoWearMedal =>
        _setting.get(SettingBoxKey.autoWearMedal, defaultValue: false);
@@ -59,7 +59,7 @@ diff --git a/lib/utils/video_utils.dart b/lib/utils/video_utils.dart
  import 'package:PiliPlus/utils/cdn_node_store.dart';
  import 'package:PiliPlus/utils/extension/iterable_ext.dart';
  import 'package:PiliPlus/utils/storage_pref.dart';
-@@ -78,6 +79,26 @@
+@@ -122,6 +123,26 @@
    /// [customHost] 显式指定自定义节点（节点测速用）；未传时按 [applyCustomCDN]
    /// 决定是否采用全局自定义节点。全局自定义生效时完全旁路枚举语义。
    static String getCdnUrl(
@@ -97,7 +97,7 @@ diff --git a/lib/plugin/pl_player/controller.dart b/lib/plugin/pl_player/control
  import 'package:PiliPlus/services/live_pip_overlay_service.dart';
  import 'package:PiliPlus/services/pip_overlay_service.dart';
  import 'package:PiliPlus/services/service_locator.dart';
-@@ -1237,6 +1238,7 @@
+@@ -1254,6 +1255,7 @@
      }
      final opt = {
        'video-sync': Pref.videoSync,
@@ -105,7 +105,7 @@ diff --git a/lib/plugin/pl_player/controller.dart b/lib/plugin/pl_player/control
        if (Platform.isAndroid) 'ao': Pref.audioOutput,
      };
      final autosync = Pref.autosync;
-@@ -1328,7 +1330,22 @@
+@@ -1345,7 +1347,22 @@
      };
  
      String video = dataSource.videoSource;
@@ -129,7 +129,7 @@ diff --git a/lib/plugin/pl_player/controller.dart b/lib/plugin/pl_player/control
        if (onlyPlayAudio.value) {
          video = audio;
        } else {
-@@ -1346,6 +1363,7 @@
+@@ -1363,6 +1380,7 @@
      }
  
      assert(!isLive || seekTo == null);
@@ -608,47 +608,58 @@ diff --git a/lib/pages/danmaku/mask/controller.dart b/lib/pages/danmaku/mask/con
 diff --git a/lib/utils/danmaku_merge/worker_client.dart b/lib/utils/danmaku_merge/worker_client.dart
 --- a/lib/utils/danmaku_merge/worker_client.dart
 +++ b/lib/utils/danmaku_merge/worker_client.dart
-@@ -5,7 +5,9 @@
+@@ -6,8 +6,10 @@
  import 'dart:isolate';
  
  import 'package:PiliPlus/grpc/bilibili/community/service/dm/v1.pb.dart';
 +import 'package:PiliPlus/rust_core/danmaku_engine.dart';
+ import 'package:PiliPlus/utils/danmaku_merge/clusterer.dart';
  import 'package:PiliPlus/utils/danmaku_merge/models.dart';
 +import 'package:PiliPlus/utils/storage_pref.dart';
  import 'package:PiliPlus/utils/danmaku_merge/pinyin_encoder.dart';
  import 'package:PiliPlus/utils/danmaku_merge/worker_entry.dart';
  import 'package:PiliPlus/utils/danmaku_merge/worker_models.dart';
-@@ -33,6 +35,19 @@
-     required List<DanmakuElem> currentSegment,
-     required List<DanmakuElem> nextSegmentPrefix,
-   }) async {
+@@ -103,6 +105,27 @@
+       throw StateError('Danmaku merge task cancelled for owner=$ownerId');
+     }
+ 
 +    if (RustDanmakuEngine.isSupported &&
 +        Pref.enableRustDanmaku &&
 +        RustDanmakuEngine.isAvailable) {
-+      final rustMerged = await RustDanmakuEngine.mergeSegmentAsync(
++      final rustOut = await RustDanmakuEngine.mergeSegmentWithCutoffAsync(
 +        config: config,
 +        currentSegment: currentSegment,
 +        nextSegmentPrefix: nextSegmentPrefix,
++        cutoffProgress: cutoffProgress,
 +        dictionaryLoader: dictionaryLoader,
 +      );
-+      if (rustMerged != null) {
-+        return rustMerged;
++      if (ownerId != 0 && _cancelledOwners.contains(ownerId)) {
++        throw StateError('Danmaku merge task cancelled for owner=$ownerId');
++      }
++      if (rustOut != null) {
++        return DanmakuMergeSegmentOutput(
++          merged: rustOut.merged,
++          deferredTail: rustOut.deferredTail,
++        );
 +      }
 +    }
-     await _ensureStarted();
-     final sendPort = _sendPort;
-     if (sendPort == null) {
-@@ -66,6 +81,12 @@
++
+     final needPinyin = config.usePinyin && config.maxDistance > 0;
+     await _ensureStarted(preloadPinyin: needPinyin);
+     if (ownerId != 0 && _cancelledOwners.contains(ownerId)) {
+@@ -162,6 +185,14 @@
    /// danmaku request) so the first merge doesn't pay the startup cost.
-   Future<void> warmUp() async {
+   Future<void> warmUp({bool preloadPinyin = true}) async {
      try {
 +      if (RustDanmakuEngine.isSupported &&
 +          Pref.enableRustDanmaku &&
 +          RustDanmakuEngine.isAvailable) {
-+        await RustDanmakuEngine.ensurePinyinLoaded(dictionaryLoader);
++        if (preloadPinyin) {
++          await RustDanmakuEngine.ensurePinyinLoaded(dictionaryLoader);
++        }
 +        return;
 +      }
-       await _ensureStarted();
+       await _ensureStarted(preloadPinyin: preloadPinyin);
      } catch (_) {
        // Startup failures surface through the first real merge call, which
 diff --git a/lib/utils/danmaku_density_trend.dart b/lib/utils/danmaku_density_trend.dart
@@ -1354,7 +1365,7 @@ diff --git a/lib/pages/setting/models/play_settings.dart b/lib/pages/setting/mod
 diff --git a/lib/utils/volume_boost.dart b/lib/utils/volume_boost.dart
 --- a/lib/utils/volume_boost.dart
 +++ b/lib/utils/volume_boost.dart
-@@ -77,8 +77,8 @@
+@@ -82,8 +82,8 @@
        return;
      }
  
@@ -1363,47 +1374,21 @@ diff --git a/lib/utils/volume_boost.dart b/lib/utils/volume_boost.dart
 +    // 与原生 volume 一样使用连续的三次方增益，FFmpeg alimiter 的 level_in 上限为 64。
 +    final gain = math.min(math.pow(volume, 3).toDouble(), 64.0).toStringAsFixed(6);
      if (!_attached) {
-       await player.setVolume(100);
-       final result = await player.commandWithResult([
-@@ -94,10 +94,26 @@
+       await _attachOrReplace(gain, volume);
        return;
-     }
- 
-+    // 必须显式指定 target='alimiter'，否则 libmpv 默认向 lavfi 图内全部节点（含
-+    // auto_aresample）广播并返回 -12，导致每次开播/seek 意外触发 _fallback。
-     final result = await player.commandWithResult([
--      'af-command', _label, 'level_in', gain,
-+      'af-command', _label, 'level_in', gain, 'alimiter',
-     ]);
--    if (result < 0) await _fallback(volume);
-+    if (result < 0) {
-+      // 播放器处于空闲/切源过渡期音频链尚未就绪，使用 remove+add 重挂而不回落。
-+      await _removeFilter();
-+      await player.setVolume(100);
-+      final retry = await player.commandWithResult([
-+        'af',
-+        'add',
-+        '@$_label:lavfi=[alimiter=level_in=$gain:limit=1:level=0]',
-+      ]);
-+      if (retry < 0) {
-+        await _fallback(volume);
-+        return;
-+      }
-+      _attached = true;
-+    }
-   }
- 
-   Future<void> _fallback(double volume) async {
-@@ -110,10 +126,10 @@
+@@ -130,12 +130,12 @@
    Future<void> _removeFilter() async {
      if (!_attached) return;
      final result = await player.commandWithResult(['af', 'remove', '@$_label']);
-+    _attached = false;
-     if (result < 0) {
+-    if (result < 0) {
 -      throw StateError('Failed to remove volume boost filter ($result)');
+-    }
+     _attached = false;
+     _attachedGain = null;
+     _appliedGain = null;
++    if (result < 0) {
 +      debugPrint('VolumeBoost: remove filter returned $result');
-     }
--    _attached = false;
++    }
    }
  
    bool? _hasAlimiter() {
@@ -1447,7 +1432,7 @@ diff --git a/lib/models/video/play/url.dart b/lib/models/video/play/url.dart
 diff --git a/lib/pages/audio/controller.dart b/lib/pages/audio/controller.dart
 --- a/lib/pages/audio/controller.dart
 +++ b/lib/pages/audio/controller.dart
-@@ -388,6 +388,7 @@
+@@ -392,6 +392,7 @@
        // mpv cannot clear referer option
        headers: {'Referer': ?referer},
      );
@@ -1455,7 +1440,7 @@ diff --git a/lib/pages/audio/controller.dart b/lib/pages/audio/controller.dart
      await player!.open(
        Media(url, start: _start, extras: audioFilterExtras(volume)),
        play: false,
-@@ -415,6 +416,7 @@
+@@ -419,6 +420,7 @@
      player = await Player.create(
        configuration: PlayerConfiguration(
          options: {
