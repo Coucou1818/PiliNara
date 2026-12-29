@@ -8,7 +8,10 @@ on:
     paths:
       - 'rust/pili_core/**'
       - 'lib/rust_core/**'
+      - 'lib/pages/dynamics/up_sidebar_hydrator.dart'
+      - 'lib/pages/dynamics/widgets/up_search_dialog.dart'
       - 'lib/scripts/rust_stream_proxy.patch'
+      - 'lib/scripts/dynamics_up_sidebar.patch'
       - 'lib/scripts/media_kit_win_tearfree.patch'
       - 'lib/models/common/audio_normalization.dart'
       - 'lib/pages/setting/models/play_settings.dart'
@@ -41,13 +44,16 @@ jobs:
           $dll = Get-Item "target/release/pili_core.dll"
           Write-Host "Built pili_core.dll successfully ($($dll.Length) bytes)"
 
-      - name: Apply Rust Core Suite Dart Patch
+      - name: Apply Rust Core Suite & Dynamics UP Sidebar Patches
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           git apply --ignore-space-change --ignore-whitespace lib/scripts/rust_stream_proxy.patch
           if ($LASTEXITCODE -ne 0) { throw "Failed to apply rust_stream_proxy.patch" }
           Write-Host "Applied rust_stream_proxy.patch cleanly"
+          git apply --ignore-space-change --ignore-whitespace lib/scripts/dynamics_up_sidebar.patch
+          if ($LASTEXITCODE -ne 0) { throw "Failed to apply dynamics_up_sidebar.patch" }
+          Write-Host "Applied dynamics_up_sidebar.patch cleanly"
 
       - name: Setup flutter
         id: setup_flutter
