@@ -26,6 +26,7 @@ class _DynamicAuthorActivity {
 /// merges full followings (default order, no 250-cap attention limit),
 /// portal/uplist red dots across all pages, live users, and active authors
 /// observed directly in the loaded dynamic timeline.
+/// Supports instant pin persistence and search-triggered hydration.
 class DynamicUpSidebarStore {
   static const Duration _followingsCacheTtl = Duration(minutes: 5);
   static const int _followingsPageSize = 50;
