@@ -1,0 +1,534 @@
+diff --git a/lib/utils/storage_key.dart b/lib/utils/storage_key.dart
+--- a/lib/utils/storage_key.dart
++++ b/lib/utils/storage_key.dart
+@@ -391,7 +391,8 @@
+       cdnNodeRegion = 'cdnNodeRegion',
+       sponsorBlockServerList = 'sponsorBlockServerList',
+       sponsorBlockServerListTime = 'sponsorBlockServerListTime',
+-      rustFastCdnHosts = 'rustFastCdnHosts';
++      rustFastCdnHosts = 'rustFastCdnHosts',
++      dynamicsPinnedMids = 'dynamicsPinnedMids';
+ }
+ 
+ abstract final class VideoBoxKey {
+diff --git a/lib/utils/storage_pref.dart b/lib/utils/storage_pref.dart
+--- a/lib/utils/storage_pref.dart
++++ b/lib/utils/storage_pref.dart
+@@ -1324,7 +1324,7 @@
+ 
+   static bool get dynamicsShowAllFollowedUp => _setting.get(
+     SettingBoxKey.dynamicsShowAllFollowedUp,
+-    defaultValue: false,
++    defaultValue: true,
+   );
+ 
+   static bool get dynamicsShowSelfUp => _setting.get(
+@@ -1950,4 +1950,24 @@
+ 
+   static bool get enableRustLiveDanmaku =>
+       _setting.get(SettingBoxKey.enableRustLiveDanmaku, defaultValue: true);
++
++  static List<int> get dynamicsPinnedMids {
++    final data = _localCache.get(LocalCacheKey.dynamicsPinnedMids);
++    if (data is List) {
++      return data.whereType<int>().toList();
++    }
++    if (data is Set) {
++      final list = data.whereType<int>().toList();
++      if (list.isNotEmpty) {
++        _localCache.put(LocalCacheKey.dynamicsPinnedMids, list);
++      }
++      return list;
++    }
++    return <int>[];
++  }
++
++  static set dynamicsPinnedMids(Iterable<int> mids) => _localCache.put(
++    LocalCacheKey.dynamicsPinnedMids,
++    mids.toSet().toList(),
++  );
+ }
+diff --git a/lib/models/dynamics/up.dart b/lib/models/dynamics/up.dart
+--- a/lib/models/dynamics/up.dart
++++ b/lib/models/dynamics/up.dart
+@@ -2,10 +2,19 @@
+ import 'package:PiliPlus/utils/parse_int.dart';
+ 
+ class FollowUpModel {
++  FollowUpModel({
++    this.liveUsers,
++    this.upList,
++    this.hasMore,
++    this.offset,
++    this.total,
++  });
++
+   LiveUsers? liveUsers;
+   List<UpItem>? upList;
+   bool? hasMore;
+   String? offset;
++  int? total;
+ 
+   void addAllUpList(List<UpItem> newList) {
+     if (upList != null) {
+@@ -38,6 +47,7 @@
+     upList = (json['list'] as List?)
+         ?.map((e) => FollowItemModel.fromJson(e))
+         .toList();
++    total = safeToInt(json['total']);
+   }
+ }
+ 
+diff --git a/lib/pages/dynamics/controller.dart b/lib/pages/dynamics/controller.dart
+--- a/lib/pages/dynamics/controller.dart
++++ b/lib/pages/dynamics/controller.dart
+@@ -3,8 +3,10 @@
+ import 'package:PiliPlus/http/dynamics.dart';
+ import 'package:PiliPlus/http/loading_state.dart';
+ import 'package:PiliPlus/models/common/dynamic/dynamics_type.dart';
++import 'package:PiliPlus/models/dynamics/result.dart';
+ import 'package:PiliPlus/models/dynamics/up.dart';
+ import 'package:PiliPlus/pages/common/common_data_controller.dart';
++import 'package:PiliPlus/pages/dynamics/up_sidebar_hydrator.dart';
+ import 'package:PiliPlus/pages/dynamics_tab/controller.dart';
+ import 'package:PiliPlus/services/account_service.dart';
+ import 'package:PiliPlus/utils/accounts.dart';
+@@ -23,14 +25,19 @@
+   final Set<int> tempBannedList = <int>{};
+ 
+   String? _offset;
+-  late int _page = 1;
+   late bool _isEnd = false;
+-  Set<UpItem>? _cacheUpList;
+   late int hostMid = -1, currentMid = -1;
+   late bool showLiveUp = Pref.expandDynLivePanel;
+-  late final _showAllUp = Pref.dynamicsShowAllFollowedUp;
++  late bool _showAllUp = Pref.dynamicsShowAllFollowedUp;
+ 
+   final upPanelPosition = Pref.upPanelPosition;
++  final DynamicUpSidebarStore _upStore = DynamicUpSidebarStore();
++
++  RxList<int> get pinnedMids => _upStore.pinnedMids;
++  RxBool get isHydratingAllUps => _upStore.isHydratingAllUps;
++  int? get reportedFollowingsTotal => _upStore.reportedFollowingsTotal;
++  bool isPinned(int mid) => _upStore.isPinned(mid);
++  bool isLiveUp(int mid) => _upStore.isLiveUp(mid);
+ 
+   @override
+   final AccountService accountService = Get.find<AccountService>();
+@@ -60,7 +67,74 @@
+     tabController.index = mid == -1 ? 0 : 4;
+   }
+ 
++  void _rebuildMergedUpList() {
++    if (isClosed) return;
++    if (loadingState.value case Success(:final response)) {
++      loadingState.value = Success(
++        _upStore.buildMergedModel(
++          showAllUp: _showAllUp,
++          hasMore: response.hasMore,
++          offset: response.offset,
++        ),
++      );
++    }
++  }
++
++  void markUpRead(int mid) {
++    if (!_upStore.markRead(mid)) return;
++    if (loadingState.value case Success(:final response)) {
++      final list = response.upList;
++      if (list != null) {
++        for (final item in list) {
++          if (item.mid == mid) {
++            item.hasUpdate = false;
++            break;
++          }
++        }
++      }
++      loadingState.refresh();
++    }
++  }
++
++  bool togglePinUp(int mid) {
++    final nowPinned = _upStore.togglePin(mid);
++    _rebuildMergedUpList();
++    return nowPinned;
++  }
++
++  void setShowAllUp(bool value) {
++    if (_showAllUp == value) return;
++    _showAllUp = value;
++    singleRefresh();
++  }
++
++  void ensureAllFollowingsHydrated() {
++    if (!_showAllUp || _upStore.isHydratingAllUps.value) return;
++    if (!Accounts.main.isLogin || Accounts.main.mid <= 0) return;
++    if (_upStore.followingsFullyLoaded && _upStore.hasFollowingsCache) return;
++    unawaited(
++      _upStore.hydrateAll(
++        gen: _upStore.generation,
++        initialOffset: null,
++        initialHasMore: false,
++        forceFollowings: true,
++        isCancelled: () => isClosed,
++        getCurrentMid: () => currentMid,
++        onUpdated: _rebuildMergedUpList,
++      ),
++    );
++  }
++
++  void absorbDynamicAuthors(List<DynamicItemModel>? items) {
++    if (_upStore.absorbDynamicAuthors(items) && _showAllUp) {
++      _rebuildMergedUpList();
++    }
++  }
++
+   void onSelectUp(int mid) {
++    if (mid > 0) {
++      markUpRead(mid);
++    }
+     if (currentMid == mid) {
+       _jumpToTab(mid);
+       if (mid == -1) {
+@@ -81,13 +155,11 @@
+ 
+     currentMid = mid;
+     _jumpToTab(mid);
++    loadingState.refresh();
+   }
+ 
+   Future<void> singleRefresh() {
+-    if (_showAllUp) {
+-      _page = 1;
+-      _cacheUpList = null;
+-    }
++    _upStore.cancelPending();
+     _offset = null;
+     _isEnd = false;
+     return super.onRefresh();
+@@ -166,12 +238,20 @@
+ 
+   @override
+   void onClose() {
++    _upStore.cancelPending();
+     tabController.dispose();
+     super.onClose();
+   }
+ 
+   @override
+-  void onChangeAccount(bool isLogin) => onReload();
++  void onChangeAccount(bool isLogin) {
++    _upStore.resetAll();
++    _offset = null;
++    _isEnd = false;
++    currentMid = -1;
++    hostMid = -1;
++    onReload();
++  }
+ 
+   @override
+   Future<LoadingState<FollowUpModel>> customGetData() {
+@@ -179,15 +259,11 @@
+       return DynamicsHttp.followUp();
+     }
+     if (_showAllUp) {
+-      return DynamicsHttp.followings(
+-        vmid: Accounts.main.mid,
+-        pn: _page,
+-        orderType: 'attention',
+-        ps: 50,
++      return Future.value(
++        Success(_upStore.buildMergedModel(showAllUp: true, hasMore: false)),
+       );
+-    } else {
+-      return DynamicsHttp.dynUpList(_offset);
+-    }
++    }
++    return DynamicsHttp.dynUpList(_offset);
+   }
+ 
+   @override
+@@ -200,35 +276,65 @@
+   bool customHandleResponse(bool isRefresh, Success<FollowUpModel> response) {
+     final res = response.response;
+ 
+-    if (_showAllUp) {
+-      if (res.upList?.isNotEmpty != true) {
++    if (isRefresh) {
++      final gen = _upStore.nextGeneration();
++      _upStore.absorbPortalResponse(
++        res,
++        isRefresh: true,
++        currentMid: currentMid,
++      );
++
++      if (_showAllUp) {
++        _offset = '';
+         _isEnd = true;
+-      }
+-    } else {
++        loadingState.value = Success(
++          _upStore.buildMergedModel(showAllUp: true, hasMore: false, offset: ''),
++        );
++        unawaited(
++          _upStore.hydrateAll(
++            gen: gen,
++            initialOffset: res.offset,
++            initialHasMore: res.hasMore == true,
++            forceFollowings:
++                !_upStore.hasFollowingsCache ||
++                !_upStore.followingsFullyLoaded ||
++                _upStore.isFollowingsStale,
++            isCancelled: () => isClosed,
++            getCurrentMid: () => currentMid,
++            onUpdated: _rebuildMergedUpList,
++          ),
++        );
++      } else {
++        _offset = res.offset;
++        if (res.hasMore != true || _offset.isNullOrEmpty) {
++          _isEnd = true;
++        }
++        loadingState.value = Success(
++          _upStore.buildMergedModel(
++            showAllUp: false,
++            hasMore: res.hasMore,
++            offset: res.offset,
++          ),
++        );
++      }
++    } else if (!_showAllUp) {
+       _offset = res.offset;
+       if (res.hasMore != true || _offset.isNullOrEmpty) {
+         _isEnd = true;
+       }
+-    }
+-
+-    if (isRefresh) {
+-      if (_showAllUp) {
+-        _offset = '';
+-        _cacheUpList = res.upList?.toSet();
+-      }
+-      loadingState.value = response;
+-    } else {
+-      if (_showAllUp) {
+-        _page++;
+-      }
+-
+       if (res.upList case final upList? when upList.isNotEmpty) {
+-        if (_showAllUp && _cacheUpList != null) {
+-          upList.removeWhere(_cacheUpList!.contains);
+-        }
+-        loadingState
+-          ..value.data.addAllUpList(upList)
+-          ..refresh();
++        _upStore.absorbPortalResponse(
++          res,
++          isRefresh: false,
++          currentMid: currentMid,
++        );
++        loadingState.value = Success(
++          _upStore.buildMergedModel(
++            showAllUp: false,
++            hasMore: res.hasMore,
++            offset: res.offset,
++          ),
++        );
+       }
+     }
+ 
+diff --git a/lib/pages/dynamics/widgets/up_panel.dart b/lib/pages/dynamics/widgets/up_panel.dart
+--- a/lib/pages/dynamics/widgets/up_panel.dart
++++ b/lib/pages/dynamics/widgets/up_panel.dart
+@@ -3,6 +3,7 @@
+ import 'package:PiliPlus/models/common/dynamic/up_panel_position.dart';
+ import 'package:PiliPlus/models/dynamics/up.dart';
+ import 'package:PiliPlus/pages/dynamics/controller.dart';
++import 'package:PiliPlus/pages/dynamics/widgets/up_search_dialog.dart';
+ import 'package:PiliPlus/pages/live_follow/view.dart';
+ import 'package:PiliPlus/utils/accounts.dart';
+ import 'package:PiliPlus/utils/extension/num_ext.dart';
+@@ -48,6 +49,42 @@
+       physics: const AlwaysScrollableScrollPhysics(),
+       controller: controller.scrollController,
+       slivers: [
++        SliverToBoxAdapter(
++          child: Container(
++            alignment: Alignment.center,
++            width: isTop ? 48 : null,
++            height: isTop ? 76 : 44,
++            padding: isTop
++                ? const EdgeInsets.only(left: 8)
++                : const EdgeInsets.only(top: 6),
++            child: SizedBox(
++              width: 34,
++              height: 34,
++              child: IconButton(
++                tooltip: upList != null && upList.isNotEmpty
++                    ? '搜索关注的 UP 主（共 ${upList.length} 位）'
++                    : '搜索关注的 UP 主',
++                style: ButtonStyle(
++                  padding: const WidgetStatePropertyAll(EdgeInsets.zero),
++                  backgroundColor: WidgetStatePropertyAll(
++                    theme.colorScheme.secondaryContainer
++                        .withValues(alpha: 0.65),
++                  ),
++                ),
++                onPressed: () => showUpSearchDialog(
++                  context,
++                  controller: controller,
++                  onSelectUp: _onSelect,
++                ),
++                icon: Icon(
++                  Icons.search,
++                  size: 18,
++                  color: theme.colorScheme.onSecondaryContainer,
++                ),
++              ),
++            ),
++          ),
++        ),
+         SliverToBoxAdapter(
+           child: InkWell(
+             onTap: () => setState(() {
+@@ -146,7 +183,9 @@
+   void _onSelect(UpItem item) {
+     item.hasUpdate = false;
+     controller.onSelectUp(item.mid);
+-    setState(() {});
++    if (mounted) {
++      setState(() {});
++    }
+   }
+ 
+   Widget upItemBuild(ThemeData theme, UpItem item) {
+@@ -155,7 +194,23 @@
+     final isCurrent = isLive || currentMid == item.mid || currentMid == -1;
+ 
+     final isAll = item.mid == -1;
++    final isSelf = !isAll && !isLive && item.mid == Accounts.main.mid;
++    final isPinned =
++        !isAll && !isLive && !isSelf && controller.isPinned(item.mid);
+     void toMemberPage() => Get.toNamed('/member?mid=${item.mid}');
++    void onContextMenu() {
++      if (isSelf) {
++        toMemberPage();
++      } else {
++        showUpActionDialog(
++          context,
++          controller: controller,
++          item: item,
++          isLive: isLive,
++          onSelectUp: _onSelect,
++        );
++      }
++    }
+ 
+     Widget avatar;
+     if (isAll) {
+@@ -215,8 +270,33 @@
+           ],
+         );
+       }
++      if (isPinned) {
++        avatar = Stack(
++          clipBehavior: .none,
++          children: [
++            avatar,
++            Positioned(
++              top: -2,
++              left: 2,
++              child: Container(
++                padding: const EdgeInsets.all(2),
++                decoration: BoxDecoration(
++                  shape: BoxShape.circle,
++                  color: theme.colorScheme.surface,
++                ),
++                child: Icon(
++                  Icons.push_pin,
++                  size: 10,
++                  color: theme.colorScheme.primary,
++                ),
++              ),
++            ),
++          ],
++        );
++      }
+     }
+ 
++    final rawName = item.uname ?? '';
+     return SizedBox(
+       height: 76,
+       width: isTop ? 70 : null,
+@@ -230,8 +310,10 @@
+           }
+         },
+         // onDoubleTap: isLive ? () => _onSelect(data) : null,
+-        onLongPress: !isAll ? toMemberPage : null,
+-        onSecondaryTap: !isAll && !PlatformUtils.isMobile ? toMemberPage : null,
++        onLongPress: !isAll ? onContextMenu : null,
++        onSecondaryTap: !isAll && !PlatformUtils.isMobile
++            ? onContextMenu
++            : null,
+         child: Opacity(
+           opacity: isCurrent ? 1 : 0.6,
+           child: Column(
+@@ -243,7 +325,9 @@
+               Padding(
+                 padding: const .symmetric(horizontal: 4),
+                 child: Text(
+-                  isTop ? '${remarkedName(item.mid, item.uname!)}\n' : remarkedName(item.mid, item.uname!),
++                  isTop
++                      ? '${remarkedName(item.mid, rawName)}\n'
++                      : remarkedName(item.mid, rawName),
+                   maxLines: 2,
+                   textAlign: .center,
+                   overflow: .ellipsis,
+diff --git a/lib/pages/dynamics_tab/controller.dart b/lib/pages/dynamics_tab/controller.dart
+--- a/lib/pages/dynamics_tab/controller.dart
++++ b/lib/pages/dynamics_tab/controller.dart
+@@ -41,6 +41,10 @@
+   @override
+   List<DynamicItemModel>? getDataList(DynamicsDataModel response) {
+     offset = response.offset;
++    if (dynamicsType != DynamicsTabType.up &&
++        dynamicsType != DynamicsTabType.pgc) {
++      dynamicsController.absorbDynamicAuthors(response.items);
++    }
+     return response.items;
+   }
+ 
+diff --git a/lib/pages/setting/models/style_settings.dart b/lib/pages/setting/models/style_settings.dart
+--- a/lib/pages/setting/models/style_settings.dart
++++ b/lib/pages/setting/models/style_settings.dart
+@@ -22,6 +22,7 @@
+ import 'package:PiliPlus/models/common/nav_bar_config.dart';
+ import 'package:PiliPlus/models/common/theme/theme_color_type.dart';
+ import 'package:PiliPlus/models/common/theme/theme_type.dart';
++import 'package:PiliPlus/pages/dynamics/controller.dart';
+ import 'package:PiliPlus/pages/main/controller.dart';
+ import 'package:PiliPlus/pages/mine/controller.dart';
+ import 'package:PiliPlus/pages/setting/models/model.dart';
+@@ -244,12 +245,17 @@
+     setKey: SettingBoxKey.dynamicsShowSelfUp,
+     defaultVal: true,
+   ),
+-  const SwitchModel(
++  SwitchModel(
+     title: '动态页显示所有已关注UP主',
+-    leading: Icon(Icons.people_alt_outlined),
++    subtitle: '自动合并全部关注、红点更新与近期活跃 UP，支持搜索与置顶',
++    leading: const Icon(Icons.people_alt_outlined),
+     setKey: SettingBoxKey.dynamicsShowAllFollowedUp,
+-    defaultVal: false,
+-    needReboot: true,
++    defaultVal: true,
++    onChanged: (value) {
++      if (Get.isRegistered<DynamicsController>()) {
++        Get.find<DynamicsController>().setShowAllUp(value);
++      }
++    },
+   ),
+   const SwitchModel(
+     title: '动态页展开正在直播UP列表',
